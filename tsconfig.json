@@ -1,0 +1,33 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ],
+      "@/types": [
+        "./types.d.ts"
+      ],
+      "@/lib/supabase-client": [
+        "./src/lib/supabase-client.ts"
+      ],
+      "@/lib/supabase-client.js": [
+        "./src/lib/supabase-client.ts"
+      ],
+      "@/tableNames": [
+        "./tableNames.ts"
+      ],
+      "@/assets/*": [
+        "./assets/*"
+      ]
+    }
+  },
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    ".expo/types/**/*.ts",
+    "expo-env.d.ts",
+    "nativewind-env.d.ts"
+  ]
+}
