@@ -55,7 +55,7 @@ export default function BottomNavigation({
       bounciness: 5,
       useNativeDriver: true,
     }).start();
-  }, [activeIndex]);
+  }, [activeIndex, slide]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     setTrackWidth(event.nativeEvent.layout.width);

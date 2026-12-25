@@ -1617,17 +1617,20 @@ export default function HomePage({
       }
 
       if (chat.kind === "group") {
-        await sendGroupMessage({
-          conversation_id: chat.id,
-          member_ids: groupMemberIdsById[chat.id] ?? [],
-          content: payload.content.trim() || null,
-          text_alignment: payload.text_alignment,
-          text_bold: payload.text_bold,
-          text_italic: payload.text_italic,
-          text_runs: payload.text_runs,
-          name: currentUser.name,
-          attachments: undefined,
-        });
+        await sendGroupMessage(
+          {
+            conversation_id: chat.id,
+            member_ids: groupMemberIdsById[chat.id] ?? [],
+            content: payload.content.trim() || null,
+            text_alignment: payload.text_alignment,
+            text_bold: payload.text_bold,
+            text_italic: payload.text_italic,
+            text_runs: payload.text_runs,
+            name: currentUser.name,
+            attachments: undefined,
+          },
+          payload.attachments
+        );
         return;
       }
 

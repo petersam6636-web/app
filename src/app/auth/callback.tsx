@@ -12,12 +12,12 @@ import { AlertCircle, ArrowLeft, RotateCw } from "lucide-react-native";
 import { useColorScheme } from "nativewind";
 
 import { supabase } from "@/lib/supabase-client";
-import { getAdminDestination } from "@/lib/role-routing";
 import {
   AUTH_TIMEOUTS,
   completeAuthFromUrl,
   getFriendlyAuthError,
   isAuthCallbackUrl,
+  resolvePostAuthDestination,
   withTimeout,
 } from "@/lib/auth-utils";
 
@@ -68,7 +68,9 @@ export default function AuthCallback() {
 
           if (outcome.kind === "authenticated") {
             setStatusMessage("Welcome to ServeNext!");
-            navigateSafe(outcome.destination);
+            const destination = await resolvePostAuthDestination(outcome.user);
+            if (!active) return;
+            navigateSafe(destination);
             return;
           }
         } catch (error) {
@@ -89,7 +91,11 @@ export default function AuthCallback() {
         if (error) throw error;
 
         if (data.session?.user) {
-          navigateSafe(getAdminDestination(data.session.user) ?? "/home");
+          const destination = await resolvePostAuthDestination(
+            data.session.user
+          );
+          if (!active) return;
+          navigateSafe(destination);
           return;
         }
 

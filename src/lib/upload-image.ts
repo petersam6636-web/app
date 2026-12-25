@@ -1,4 +1,9 @@
 import { supabase } from "@/lib/supabase-client";
+import {
+  generateUploadId,
+  readUploadBody,
+  type UploadableFile,
+} from "@/lib/upload-utils";
 
 const imageTypes: Record<string, string> = {
   avif: "image/avif",
@@ -10,7 +15,7 @@ const imageTypes: Record<string, string> = {
 };
 
 export async function uploadImage(
-  file: File,
+  file: UploadableFile & { name: string; type?: string | null },
   bucket: "user_images" | "customer_images"
 ) {
   const extension = file.name.split(".").pop()?.toLowerCase();
@@ -28,10 +33,11 @@ export async function uploadImage(
   if (authError) throw new Error(authError.message);
   if (!user) throw new Error("Please log in before uploading an image.");
 
-  const filePath = `${user.id}/${crypto.randomUUID()}.${extension}`;
+  const filePath = `${user.id}/${generateUploadId()}.${extension}`;
+  const uploadBody = await readUploadBody(file);
   const { data, error } = await supabase.storage
     .from(bucket)
-    .upload(filePath, file, {
+    .upload(filePath, uploadBody, {
       cacheControl: "3600",
       contentType,
       upsert: false,

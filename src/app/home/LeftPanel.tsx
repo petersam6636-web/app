@@ -920,7 +920,7 @@ export default function LeftPanel({
                 }}
               >
                 <Image
-                  source={{ uri: "https://servenext-site.vercel.app/servenext-logo.png" }}
+                  source={require("@/assets/images/servenext-logo.png")}
                   resizeMode="contain"
                   style={{ width: 40, height: 40 }}
                 />

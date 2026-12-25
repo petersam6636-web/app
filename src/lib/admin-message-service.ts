@@ -1,5 +1,6 @@
 import { getAdminDestination } from "@/lib/role-routing";
 import { supabase } from "@/lib/supabase";
+import { generateUploadId, readUploadBody } from "@/lib/upload-utils";
 import type { ChatInputPayload } from "@/components/ChatInput";
 import type {
   AdminMessageRead,
@@ -135,8 +136,8 @@ async function signAdminAttachments(
       .createSignedUrls(batch, SIGNED_URL_TTL_SECONDS);
 
     if (error) {
-      console.error("Could not sign announcement attachments:", error);
-      throw new Error("Could not load announcement attachments.");
+      console.warn("Could not sign announcement attachments:", error.message);
+      continue;
     }
 
     for (const result of data ?? []) {
@@ -149,7 +150,10 @@ async function signAdminAttachments(
   return attachments.map((attachment) => {
     const url = signedUrls.get(attachment.path);
     if (!url) {
-      throw new Error(`Could not load attachment "${attachment.name}".`);
+      console.warn(
+        `Could not load signed URL for announcement attachment "${attachment.name}".`
+      );
+      return attachment;
     }
     return { ...attachment, url };
   });
@@ -405,11 +409,12 @@ export async function publishAdminAnnouncement(
     const storedAttachments: Json[] = [];
     for (const file of payload.attachments) {
       const safeName = file.name.replace(/[\\/\u0000-\u001f]/g, "_");
-      const path = `${userId}/announcements/${crypto.randomUUID()}-${safeName}`;
+      const path = `${userId}/announcements/${generateUploadId()}-${safeName}`;
       const contentType = file.type || "application/octet-stream";
+      const uploadBody = await readUploadBody(file);
       const { error } = await supabase.storage
         .from(ATTACHMENTS_BUCKET)
-        .upload(path, file, {
+        .upload(path, uploadBody, {
           cacheControl: "3600",
           contentType,
           upsert: false,

@@ -1,4 +1,9 @@
 import { supabase } from "@/lib/supabase";
+import {
+  generateUploadId,
+  readUploadBody,
+  type NativeUploadFile,
+} from "@/lib/upload-utils";
 import { TABLES } from "@/tableNames";
 
 const PROFILE_IMAGE_BUCKET = "attachments";
@@ -20,7 +25,7 @@ export interface UpdatedProfile {
 export async function updateCurrentProfile(
   userId: string,
   name: string,
-  profileImage: File | null
+  profileImage: File | NativeUploadFile | null
 ): Promise<UpdatedProfile> {
   const normalizedName = name.trim();
   if (!normalizedName) throw new Error("Enter your name.");
@@ -37,21 +42,23 @@ export async function updateCurrentProfile(
 
   let newAvatarPath: string | null = null;
   if (profileImage) {
-    const extension = PROFILE_IMAGE_TYPES[profileImage.type];
+    const contentType = profileImage.type || "";
+    const extension = PROFILE_IMAGE_TYPES[contentType];
     if (
       !extension ||
       profileImage.size === 0 ||
-      profileImage.size > MAX_PROFILE_IMAGE_SIZE
+      (profileImage.size != null && profileImage.size > MAX_PROFILE_IMAGE_SIZE)
     ) {
       throw new Error("Choose a JPEG, PNG, or WEBP image under 5 MB.");
     }
 
-    newAvatarPath = `${userId}/profile/${crypto.randomUUID()}.${extension}`;
+    newAvatarPath = `${userId}/profile/${generateUploadId()}.${extension}`;
+    const uploadBody = await readUploadBody(profileImage);
     const { error: uploadError } = await supabase.storage
       .from(PROFILE_IMAGE_BUCKET)
-      .upload(newAvatarPath, profileImage, {
+      .upload(newAvatarPath, uploadBody, {
         cacheControl: "3600",
-        contentType: profileImage.type,
+        contentType,
         upsert: false,
       });
 

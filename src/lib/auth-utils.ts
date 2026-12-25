@@ -13,7 +13,83 @@ export const AUTH_TIMEOUTS = {
   TOKEN_EXCHANGE_MS: 20_000,
   SESSION_CHECK_MS: 10_000,
   DATA_LOAD_MS: 12_000,
+  PROFILE_CHECK_MS: 4_000,
 } as const;
+
+const ALLOWED_NEXT_PREFIXES = [
+  "/home",
+  "/home/admin",
+  "/link",
+  "/update",
+  "/forgetpassword",
+] as const;
+
+/**
+ * Validates an optional ?next=... parameter so ServeNext never redirects to
+ * an external URL, a custom scheme like servenext:///, or an unmatched route.
+ */
+export function sanitizeInternalNextPath(
+  rawNext: string | string[] | null | undefined
+): string | null {
+  const value = Array.isArray(rawNext) ? rawNext[0] : rawNext;
+  if (!value || typeof value !== "string") return null;
+
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  if (trimmed.includes("://")) return null;
+
+  const pathOnly = trimmed.split("?")[0].split("#")[0];
+  const isAllowed = ALLOWED_NEXT_PREFIXES.some(
+    (prefix) => pathOnly === prefix || pathOnly.startsWith(`${prefix}/`)
+  );
+
+  return isAllowed ? trimmed : null;
+}
+
+/**
+ * Resolves the authenticated user's profile and role (fail-soft with short
+ * timeouts) and always returns a real, existing Expo Router destination.
+ */
+export async function resolvePostAuthDestination(
+  user: User,
+  nextPath?: string | null
+): Promise<string> {
+  const safeNext = sanitizeInternalNextPath(nextPath);
+  const adminDestination = getAdminDestination(user);
+
+  // Best-effort read of the user's existing profile and role records so
+  // login checks account metadata without ever blocking or hanging on missing rows.
+  await Promise.allSettled([
+    withTimeout(
+      supabase
+        .from("profiles")
+        .select("user_id, full_name")
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      AUTH_TIMEOUTS.PROFILE_CHECK_MS,
+      "Checking user profile"
+    ),
+    withTimeout(
+      supabase
+        .from("roles")
+        .select("role")
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      AUTH_TIMEOUTS.PROFILE_CHECK_MS,
+      "Checking user role"
+    ),
+  ]);
+
+  if (safeNext) {
+    const nextPathOnly = safeNext.split("?")[0];
+    if (nextPathOnly === "/home/admin" && !adminDestination) {
+      return "/home";
+    }
+    return safeNext;
+  }
+
+  return adminDestination ?? "/home";
+}
 
 export function withTimeout<T>(
   promise: PromiseLike<T>,

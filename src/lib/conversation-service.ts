@@ -1,4 +1,9 @@
 import { supabase } from "@/lib/supabase";
+import {
+  generateUploadId,
+  readUploadBody,
+  type NativeUploadFile,
+} from "@/lib/upload-utils";
 import type { AddGroupMembersParams } from "@/types/member";
 import type {
   GetMembersResult,
@@ -188,8 +193,8 @@ async function signAttachments(
       .createSignedUrls(batch, SIGNED_URL_TTL_SECONDS);
 
     if (error) {
-      console.error("Could not create attachment URLs:", error);
-      throw new Error("Could not load message attachments.");
+      console.warn("Could not create attachment URLs:", error.message);
+      continue;
     }
 
     for (const result of data ?? []) {
@@ -202,8 +207,10 @@ async function signAttachments(
   return parsedAttachments.map((attachment) => {
     const url = signedUrls.get(attachment.path);
     if (!url) {
-      console.error("Could not create a signed URL for a message attachment.");
-      throw new Error(`Could not load attachment "${attachment.name}".`);
+      console.warn(
+        `Could not create a signed URL for attachment "${attachment.name}".`
+      );
+      return attachment;
     }
     return { ...attachment, url };
   });
@@ -516,8 +523,8 @@ async function signGroupLogo(
     .createSignedUrl(path, SIGNED_URL_TTL_SECONDS);
 
   if (error) {
-    console.error("Could not create a group logo URL:", error);
-    throw new Error(`Could not load the logo for "${group.name}".`);
+    console.warn("Could not create a group logo URL:", error.message);
+    return { ...group, group_logo: null };
   }
 
   return { ...group, group_logo: data.signedUrl };
@@ -598,10 +605,11 @@ export async function createGroupConversation(
       throw new Error("Choose a supported image under 5 MB for the group logo.");
     }
 
-    groupLogoPath = `${userId}/${conversation.id}/group-logo/${crypto.randomUUID()}.${extension}`;
+    groupLogoPath = `${userId}/${conversation.id}/group-logo/${generateUploadId()}.${extension}`;
+    const logoUploadBody = await readUploadBody(groupLogo);
     const { error: uploadError } = await supabase.storage
       .from(ATTACHMENTS_BUCKET)
-      .upload(groupLogoPath, groupLogo, {
+      .upload(groupLogoPath, logoUploadBody, {
         cacheControl: "3600",
         contentType: expectedContentType,
         upsert: false,
@@ -948,10 +956,11 @@ export async function getMembersForUser(
         .createSignedUrl(path, SIGNED_URL_TTL_SECONDS);
 
       if (signedUrlError) {
-        console.error("Could not create a member profile image URL:", signedUrlError);
-        throw new Error(
-          `Could not load the profile image for "${member.full_name || member.email || "Member"}".`
+        console.warn(
+          "Could not create a member profile image URL:",
+          signedUrlError.message
         );
+        return { ...member, profile_image: null };
       }
 
       return { ...member, profile_image: signedUrl.signedUrl };
@@ -967,10 +976,11 @@ export async function getMembersForUser(
         .createSignedUrl(path, SIGNED_URL_TTL_SECONDS);
 
       if (signedUrlError) {
-        console.error("Could not create a group logo URL:", signedUrlError);
-        throw new Error(
-          `Could not load the logo for "${groupWithStatus.name}": ${signedUrlError.message}`
+        console.warn(
+          "Could not create a group logo URL:",
+          signedUrlError.message
         );
+        return { ...groupWithStatus, group_logo: null };
       }
 
       return { ...groupWithStatus, group_logo: signedUrl.signedUrl };
@@ -1426,10 +1436,11 @@ export async function sendConversationMessage(
 
     for (const file of payload.attachments) {
       const safeName = file.name.replace(/[\\/\u0000-\u001f]/g, "_");
-      const path = `${senderId}/${conversationId}/${crypto.randomUUID()}-${safeName}`;
+      const path = `${senderId}/${conversationId}/${generateUploadId()}-${safeName}`;
+      const uploadBody = await readUploadBody(file);
       const { error } = await supabase.storage
         .from(ATTACHMENTS_BUCKET)
-        .upload(path, file, {
+        .upload(path, uploadBody, {
           cacheControl: "3600",
           contentType: file.type || "application/octet-stream",
           upsert: false,
@@ -1500,7 +1511,7 @@ export async function sendConversationMessage(
 
 export async function sendGroupMessage(
   params: SendGroupMessageParams,
-  files: File[] = []
+  files: (File | NativeUploadFile)[] = []
 ): Promise<GroupMessage[]> {
   const conversationId = params.conversation_id.trim();
   if (!conversationId) {
@@ -1560,11 +1571,12 @@ export async function sendGroupMessage(
   try {
     for (const file of files) {
       const safeName = file.name.replace(/[\\/\u0000-\u001f]/g, "_");
-      const path = `${user.id}/${conversationId}/${crypto.randomUUID()}-${safeName}`;
+      const path = `${user.id}/${conversationId}/${generateUploadId()}-${safeName}`;
       const contentType = file.type || "application/octet-stream";
+      const uploadBody = await readUploadBody(file);
       const { error: uploadError } = await supabase.storage
         .from(ATTACHMENTS_BUCKET)
-        .upload(path, file, {
+        .upload(path, uploadBody, {
           cacheControl: "3600",
           contentType,
           upsert: false,

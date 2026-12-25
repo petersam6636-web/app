@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Image,
   KeyboardAvoidingView,
@@ -198,6 +199,12 @@ export default function RightPanel({
         mode
       );
       setSelectedMessage(null);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Could not delete this message. Please try again.";
+      Alert.alert("Delete failed", msg);
     } finally {
       setDeleting(false);
     }
@@ -428,9 +435,11 @@ export default function RightPanel({
                             return (
                               <Pressable
                                 key={`${att.path}-${idx}`}
-                                onPress={() =>
-                                  att.url && void Linking.openURL(att.url)
-                                }
+                                onPress={() => {
+                                  if (att.url && /^https?:\/\//i.test(att.url)) {
+                                    void Linking.openURL(att.url);
+                                  }
+                                }}
                               >
                                 <Image
                                   source={{ uri: att.url }}
@@ -444,9 +453,11 @@ export default function RightPanel({
                           return (
                             <Pressable
                               key={`${att.path}-${idx}`}
-                              onPress={() =>
-                                att.url && void Linking.openURL(att.url)
-                              }
+                              onPress={() => {
+                                if (att.url && /^https?:\/\//i.test(att.url)) {
+                                  void Linking.openURL(att.url);
+                                }
+                              }}
                               className="flex-row items-center gap-2 rounded-xl px-2.5 py-2"
                               style={{
                                 backgroundColor: mine

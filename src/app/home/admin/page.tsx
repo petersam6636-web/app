@@ -10,6 +10,7 @@ import { Redirect, type Href } from "expo-router";
 import { supabase } from "@/lib/supabase";
 import { getAdminDestination } from "@/lib/role-routing";
 import { decodeMessageContent } from "@/lib/message-format";
+import { AUTH_TIMEOUTS, withTimeout } from "@/lib/auth-utils";
 
 import AdminDashboard from "./AdminDashboard";
 
@@ -266,7 +267,7 @@ export default function AdminHome() {
     useState<ChatTheme>("light");
 
   const [redirectTo, setRedirectTo] = useState<
-    "/register" | "/home" | null
+    "/" | "/home" | null
   >(null);
 
   useEffect(() => {
@@ -274,20 +275,36 @@ export default function AdminHome() {
 
     async function initializeAdmin() {
       try {
-        const {
-          data: { user },
-          error,
-        } = await supabase.auth.getUser();
+        const { data: sessionData, error: sessionError } = await withTimeout(
+          supabase.auth.getSession(),
+          AUTH_TIMEOUTS.SESSION_CHECK_MS,
+          "Checking admin session"
+        );
 
-        if (error || !user) {
-          if (error) {
+        let user = sessionData?.session?.user ?? null;
+
+        if (!user && !sessionError) {
+          const { data: userData, error: userError } = await withTimeout(
+            supabase.auth.getUser(),
+            AUTH_TIMEOUTS.SESSION_CHECK_MS,
+            "Verifying admin account"
+          );
+          if (userError) {
             console.error(
               "Could not verify the admin page session:",
-              error
+              userError
             );
           }
+          user = userData.user;
+        } else if (sessionError) {
+          console.error(
+            "Could not verify the admin page session:",
+            sessionError
+          );
+        }
 
-          if (mounted) setRedirectTo("/register");
+        if (!user) {
+          if (mounted) setRedirectTo("/");
           return;
         }
 

@@ -619,7 +619,7 @@ export default function AdminDashboard({
 
       if (error) throw error;
 
-      router.replace("/register" as any);
+      router.replace("/");
     } catch (error) {
       console.error(
         "Could not sign out from the admin dashboard:",
@@ -885,7 +885,10 @@ export default function AdminDashboard({
               <Pressable
                 key={attachment.path}
                 onPress={() => {
-                  if (attachment.url) {
+                  if (
+                    attachment.url &&
+                    /^https?:\/\//i.test(attachment.url)
+                  ) {
                     void Linking.openURL(attachment.url);
                   }
                 }}
@@ -1112,7 +1115,7 @@ export default function AdminDashboard({
 
                 <Text className={`mt-1 text-sm leading-5 ${mutedText}`}>
                   Publish a message that appears in each
-                  member's Announcements chat.
+                  member&apos;s Announcements chat.
                 </Text>
               </View>
             </View>
@@ -1302,7 +1305,7 @@ export default function AdminDashboard({
                 </Text>
 
                 <Text className={`mt-1 text-sm ${mutedText}`}>
-                  Manage this dashboard's appearance and session.
+                  Manage this dashboard&apos;s appearance and session.
                 </Text>
               </View>
             </View>
@@ -1422,7 +1425,7 @@ export default function AdminDashboard({
                 <Text className={`mt-2 text-sm leading-6 ${mutedText}`}>
                   This removes {selectedAnnouncementIds.length} announcement
                   {selectedAnnouncementIds.length === 1 ? "" : "s"} from
-                  every member's announcement chat. This cannot be undone.
+                  every member&apos;s announcement chat. This cannot be undone.
                 </Text>
               </View>
             </View>

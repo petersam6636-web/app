@@ -37,12 +37,12 @@ export function getAdminDestination(
 
 export function getRoleDestination(role: string | null | undefined) {
   const normalizedRole = role?.trim().toLowerCase();
-  if (normalizedRole === "admin") return "/admin";
-  if (normalizedRole === "user") {
-    return "/user";
+  if (normalizedRole === "admin") return "/home/admin";
+  if (normalizedRole === "user" || normalizedRole === "customer") {
+    return "/home";
   }
-  if (!normalizedRole || normalizedRole === "customer") return "/";
-  return null;
+  if (!normalizedRole) return "/home";
+  return "/home";
 }
 
 export function getRoleDestinationWithUserId(
@@ -50,6 +50,5 @@ export function getRoleDestinationWithUserId(
   userId: string
 ) {
   const destination = getRoleDestination(role);
-  if (!destination || destination === "/") return destination;
   return `${destination}?id=${encodeURIComponent(userId)}`;
 }

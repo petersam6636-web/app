@@ -28,14 +28,13 @@ import {
   Mail,
   ShieldCheck,
 } from "lucide-react-native";
-import { useRouter, type Href } from "expo-router";
+import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 import { useColorScheme } from "nativewind";
 import Svg, { Path } from "react-native-svg";
 
 import { isSupabaseConfigured, supabase } from "@/lib/supabase-client";
-import { getAdminDestination } from "@/lib/role-routing";
 import {
   AUTH_TIMEOUTS,
   completeAuthFromUrl,
@@ -43,6 +42,8 @@ import {
   getFriendlyAuthError,
   isAuthCallbackUrl,
   isValidEmail,
+  resolvePostAuthDestination,
+  sanitizeInternalNextPath,
   setInteractiveOAuthActive,
   withTimeout,
 } from "@/lib/auth-utils";
@@ -95,6 +96,7 @@ function getPasswordStrength(value: string): {
 
 export default function RegisterScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ next?: string | string[] }>();
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === "dark";
 
@@ -116,7 +118,11 @@ export default function RegisterScreen() {
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
 
-  const redirectTo = useMemo(() => getAuthRedirectUrl(), []);
+  const oauthRedirectUrl = useMemo(() => getAuthRedirectUrl(), []);
+  const safeNextPath = useMemo(
+    () => sanitizeInternalNextPath(params.next),
+    [params.next]
+  );
   const passwordStrength = useMemo(
     () => getPasswordStrength(password),
     [password]
@@ -160,11 +166,22 @@ export default function RegisterScreen() {
         return;
       }
 
+      // When handleSubmit or handleGoogleSignIn is actively running, let that
+      // handler check profile/role and trigger the single navigation call so
+      // listeners never fire competing redirects simultaneously.
+      if (authRequestInFlight.current) {
+        return;
+      }
+
       if (
         (event === "INITIAL_SESSION" || event === "SIGNED_IN") &&
         session?.user
       ) {
-        redirectUser(getAdminDestination(session.user) ?? "/home");
+        void resolvePostAuthDestination(session.user, safeNextPath).then(
+          (destination) => {
+            if (active) redirectUser(destination);
+          }
+        );
       }
     });
 
@@ -177,7 +194,7 @@ export default function RegisterScreen() {
       AUTH_TIMEOUTS.SESSION_CHECK_MS,
       "Session verification"
     )
-      .then(({ data, error }) => {
+      .then(async ({ data, error }) => {
         if (!active) return;
 
         if (error) {
@@ -188,7 +205,11 @@ export default function RegisterScreen() {
         }
 
         if (data.session?.user) {
-          redirectUser(getAdminDestination(data.session.user) ?? "/home");
+          const destination = await resolvePostAuthDestination(
+            data.session.user,
+            safeNextPath
+          );
+          if (active) redirectUser(destination);
           return;
         }
 
@@ -208,7 +229,7 @@ export default function RegisterScreen() {
       clearTimeout(safetyTimer);
       subscription.unsubscribe();
     };
-  }, [redirectUser]);
+  }, [redirectUser, safeNextPath]);
 
   const switchMode = (nextMode: AuthMode) => {
     if (loading || mode === nextMode) return;
@@ -258,6 +279,7 @@ export default function RegisterScreen() {
 
     try {
       if (mode === "sign-in") {
+        // Pure in-app email/password login: never uses OAuth or servenext:/// redirects
         const { data, error } = await withTimeout(
           supabase.auth.signInWithPassword({
             email: trimmedEmail,
@@ -268,11 +290,15 @@ export default function RegisterScreen() {
         );
 
         if (error) throw error;
-        if (!data.user) {
-          throw new Error("Could not retrieve your account profile.");
+        if (!data.session || !data.user) {
+          throw new Error("Could not establish your account session.");
         }
 
-        redirectUser(getAdminDestination(data.user) ?? "/home");
+        const destination = await resolvePostAuthDestination(
+          data.user,
+          safeNextPath
+        );
+        redirectUser(destination);
         return;
       }
 
@@ -281,7 +307,7 @@ export default function RegisterScreen() {
           email: trimmedEmail,
           password,
           options: {
-            emailRedirectTo: redirectTo,
+            emailRedirectTo: oauthRedirectUrl,
           },
         }),
         AUTH_TIMEOUTS.TOKEN_EXCHANGE_MS,
@@ -291,7 +317,11 @@ export default function RegisterScreen() {
       if (error) throw error;
 
       if (data.session?.user) {
-        redirectUser(getAdminDestination(data.session.user) ?? "/home");
+        const destination = await resolvePostAuthDestination(
+          data.session.user,
+          safeNextPath
+        );
+        redirectUser(destination);
         return;
       }
 
@@ -336,7 +366,7 @@ export default function RegisterScreen() {
         supabase.auth.signInWithOAuth({
           provider: "google",
           options: {
-            redirectTo,
+            redirectTo: oauthRedirectUrl,
             skipBrowserRedirect: true,
             queryParams: {
               prompt: "select_account",
@@ -398,7 +428,7 @@ export default function RegisterScreen() {
           }
         });
 
-        WebBrowser.openAuthSessionAsync(data.url, redirectTo, {
+        WebBrowser.openAuthSessionAsync(data.url, oauthRedirectUrl, {
           preferEphemeralSession: false,
           showInRecents: true,
         })
@@ -439,7 +469,11 @@ export default function RegisterScreen() {
           "Checking session"
         ).catch(() => null);
         if (check?.data.session?.user) {
-          redirectUser(getAdminDestination(check.data.session.user) ?? "/home");
+          const destination = await resolvePostAuthDestination(
+            check.data.session.user,
+            safeNextPath
+          );
+          redirectUser(destination);
         }
         return;
       }
@@ -449,7 +483,11 @@ export default function RegisterScreen() {
 
       if (outcome.kind === "authenticated") {
         setGoogleStatus("Opening ServeNext...");
-        redirectUser(outcome.destination);
+        const destination = await resolvePostAuthDestination(
+          outcome.user,
+          safeNextPath
+        );
+        redirectUser(destination);
         return;
       }
 
@@ -464,12 +502,16 @@ export default function RegisterScreen() {
         "Checking session"
       );
       if (sessionData.session?.user) {
-        redirectUser(getAdminDestination(sessionData.session.user) ?? "/home");
+        const destination = await resolvePostAuthDestination(
+          sessionData.session.user,
+          safeNextPath
+        );
+        redirectUser(destination);
         return;
       }
 
       throw new Error(
-        `Could not complete Google sign-in. Make sure "${redirectTo}" is allowed in Supabase Redirect URLs.`
+        `Could not complete Google sign-in. Make sure "${oauthRedirectUrl}" is allowed in Supabase Redirect URLs.`
       );
     } catch (error) {
       setIsError(true);
