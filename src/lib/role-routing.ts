@@ -7,8 +7,14 @@ interface AdminIdentity {
 export function getAdminDestination(
   user: AdminIdentity | null | undefined
 ): string | null {
-  const adminId = process.env.NEXT_PUBLIC_ADMIN_ID?.trim();
-  const adminEmail = process.env.NEXT_PUBLIC_ADMIN_EMAIL?.trim().toLowerCase();
+  const adminId = (
+    process.env.EXPO_PUBLIC_ADMIN_ID ?? process.env.NEXT_PUBLIC_ADMIN_ID
+  )?.trim();
+  const adminEmail = (
+    process.env.EXPO_PUBLIC_ADMIN_EMAIL ?? process.env.NEXT_PUBLIC_ADMIN_EMAIL
+  )
+    ?.trim()
+    .toLowerCase();
 
   if (
     !user ||

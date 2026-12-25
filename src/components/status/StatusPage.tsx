@@ -1040,7 +1040,7 @@ export default function StatusPage({
   const viewerSlides = useMemo<ViewerSlide[]>(() => {
     if (!viewerGroup) return [];
 
-    return viewerGroup.statuses.flatMap((status) => {
+    return viewerGroup.statuses.flatMap<ViewerSlide>((status) => {
       const media = status.attachments.filter(
         (attachment) => attachment.kind === "media"
       );

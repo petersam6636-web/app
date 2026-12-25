@@ -24,7 +24,25 @@
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
-      "package": "com.petesam.app"
+      "package": "com.petesam.app",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": false,
+          "data": [
+            {
+              "scheme": "servenext",
+              "host": "auth",
+              "pathPrefix": "/callback"
+            },
+            {
+              "scheme": "servenext",
+              "host": "forgetpassword"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "web": {
       "output": "server",

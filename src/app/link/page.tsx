@@ -10,10 +10,5 @@ export default function LinkPage() {
     ? params.id[0]
     : params.id;
 
-  return (
-    <LinkFlow
-      key={rawUserId ?? "invalid"}
-      ownerId={rawUserId ?? null}
-    />
-  );
+  return <LinkFlow key={rawUserId ?? "invalid"} />;
 }

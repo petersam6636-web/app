@@ -23,9 +23,10 @@ import { useRouter } from "expo-router";
 
 import useApp from "@/lib/useApp";
 import { supabase } from "@/lib/supabase-client";
-import { playReceivedSound, unlockSound } from "@/components/PlaySound";
+import { playReceivedSound, unlockSound } from "@/components/playSound";
 import { usePresence } from "@/hooks/usePresence";
 import { useTyping } from "@/hooks/useTyping";
+import { buildTypingChannelKey } from "@/hooks/userTyping";
 
 import {
   getThemeSnapshot,
@@ -1486,11 +1487,15 @@ export default function HomePage({
         ? [selectedChat.id]
         : [];
 
+  const typingChannelKey = buildTypingChannelKey(
+    authenticatedUserId,
+    selectedChat?.id ?? null,
+    selectedChat?.kind
+  );
+
   const { typingUserIds, setTyping } = useTyping(
     authenticatedUserId,
-    selectedChat?.kind === "group" || selectedChat?.kind === "member"
-      ? selectedChat.id
-      : null,
+    typingChannelKey,
     typingPeerIds
   );
 

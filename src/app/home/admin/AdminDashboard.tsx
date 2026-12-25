@@ -41,7 +41,7 @@ import ChatInput, {
   type ChatInputPayload,
 } from "@/components/ChatInput";
 
-import { playSentSound } from "@/components/PlaySound";
+import { playSentSound } from "@/components/playSound";
 
 import BottomNavigation, {
   type BottomNavigationTab,
@@ -411,7 +411,7 @@ export default function AdminDashboard({
         name: file.name,
         content_type:
           file.type || "application/octet-stream",
-        size: file.size,
+        size: file.size ?? 0,
         url: file.uri,
       })),
 

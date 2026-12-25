@@ -116,7 +116,7 @@ function parseAdminAnnouncement(value: unknown): AdminAnnouncement {
     alignment: decoded.alignment,
     bold: decoded.bold,
     italic: decoded.italic,
-    text_runs: decoded.runs,
+    text_runs: "runs" in decoded ? decoded.runs : undefined,
   };
 }
 
@@ -205,7 +205,7 @@ function parseAdminMessageRead(value: unknown): AdminMessageRead {
     text_alignment: decoded.alignment,
     text_bold: decoded.bold,
     text_italic: decoded.italic,
-    text_runs: decoded.runs,
+    text_runs: "runs" in decoded ? decoded.runs : undefined,
     attachments: parsedAttachments,
     user_id: userId,
     is_read: isRead,

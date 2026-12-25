@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { router, type Href } from "expo-router";
 import { getRoleDestinationWithUserId } from "@/lib/role-routing";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 
@@ -19,7 +19,8 @@ export async function requireAdminUser(
         message: authError.message,
       });
     }
-    redirect("/register");
+    router.replace("/" as Href);
+    return null;
   }
 
   const { data: roleRecord, error: roleError } = await supabase
@@ -33,16 +34,23 @@ export async function requireAdminUser(
       code: roleError.code,
       message: roleError.message,
     });
-    redirect("/register?error=role_check");
+    router.replace("/?error=role_check" as Href);
+    return null;
   }
 
   const role = roleRecord?.role?.trim().toLowerCase();
   if (role !== "admin") {
-    redirect(getRoleDestinationWithUserId(role, user.id) ?? "/");
+    router.replace(
+      (getRoleDestinationWithUserId(role, user.id) ?? "/") as Href
+    );
+    return null;
   }
 
   if (requestedId !== user.id) {
-    redirect(`${routePath}?id=${encodeURIComponent(user.id)}`);
+    router.replace(
+      `${routePath}?id=${encodeURIComponent(user.id)}` as Href
+    );
+    return null;
   }
 
   return user;

@@ -1,7 +1,8 @@
-
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -11,31 +12,99 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import Animated, { FadeInDown } from "react-native-reanimated";
+import Animated, {
+  FadeIn,
+  FadeInDown,
+  FadeOut,
+  LinearTransition,
+} from "react-native-reanimated";
 import {
+  AlertCircle,
   ArrowRight,
+  CheckCircle2,
   Eye,
   EyeOff,
+  Lock,
+  Mail,
+  ShieldCheck,
+  User,
 } from "lucide-react-native";
 import { useRouter, type Href } from "expo-router";
-import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
+import { useColorScheme } from "nativewind";
+import Svg, { Path } from "react-native-svg";
 
 import { supabase } from "@/lib/supabase-client";
 import { getAdminDestination } from "@/lib/role-routing";
+import {
+  completeAuthFromUrl,
+  getAuthRedirectUrl,
+  getFriendlyAuthError,
+  isValidEmail,
+} from "@/lib/auth-utils";
+import Loading from "@/app/home/Loading";
 
 WebBrowser.maybeCompleteAuthSession();
 
 type AuthMode = "sign-in" | "sign-up";
 
+function GoogleMark() {
+  return (
+    <Svg width={20} height={20} viewBox="0 0 24 24">
+      <Path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+      />
+      <Path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+      />
+      <Path
+        fill="#FBBC05"
+        d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+      />
+      <Path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+      />
+    </Svg>
+  );
+}
+
+function getPasswordStrength(value: string): {
+  score: number;
+  label: string;
+  color: string;
+} {
+  if (!value) return { score: 0, label: "", color: "#E8E2F0" };
+  let score = 0;
+  if (value.length >= 8) score += 1;
+  if (/[A-Z]/.test(value) && /[a-z]/.test(value)) score += 1;
+  if (/\d/.test(value)) score += 1;
+  if (/[^A-Za-z0-9]/.test(value)) score += 1;
+
+  if (score <= 1) return { score: 1, label: "Weak", color: "#EF4444" };
+  if (score === 2) return { score: 2, label: "Fair", color: "#F59E0B" };
+  if (score === 3) return { score: 3, label: "Good", color: "#10B981" };
+  return { score: 4, label: "Strong", color: "#7C3AED" };
+}
+
 export default function RegisterScreen() {
   const router = useRouter();
-  const redirectStarted = useRef(false);
+  const { colorScheme } = useColorScheme();
+  const isDark = colorScheme === "dark";
 
+  const redirectStarted = useRef(false);
+  const authRequestInFlight = useRef(false);
+
+  const [checkingSession, setCheckingSession] = useState(true);
   const [mode, setMode] = useState<AuthMode>("sign-in");
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
@@ -43,50 +112,77 @@ export default function RegisterScreen() {
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
 
-  const redirectTo = Linking.createURL("auth/callback", {
-    scheme: "servenext",
-  });
+  const redirectTo = useMemo(() => getAuthRedirectUrl(), []);
+  const passwordStrength = useMemo(
+    () => getPasswordStrength(password),
+    [password]
+  );
+
+  const colors = {
+    bg: isDark ? "#090714" : "#F8F7FC",
+    card: isDark ? "#151225" : "#FFFFFF",
+    surface: isDark ? "#0F0C1C" : "#F8F7FC",
+    text: isDark ? "#F5F3FF" : "#191329",
+    muted: isDark ? "#AAA3BB" : "#706B80",
+    border: isDark ? "#302844" : "#E8E2F0",
+    tabBg: isDark ? "#201A35" : "#F1EDFA",
+    purple: isDark ? "#A78BFA" : "#7C3AED",
+    onPurple: isDark ? "#1B1530" : "#FFFFFF",
+  };
 
   const redirectUser = useCallback(
     (destination: string) => {
       if (redirectStarted.current) return;
-
       redirectStarted.current = true;
       router.replace(destination as Href);
     },
     [router]
   );
 
-  // Check existing Supabase session
+  // Check existing persisted session before showing the auth screen
   useEffect(() => {
     let active = true;
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
-      if (
-        active &&
-        (event === "INITIAL_SESSION" || event === "SIGNED_IN") &&
-        session
-      ) {
-        redirectUser(
-          getAdminDestination(session.user) ?? "/home"
-        );
-      }
-    });
-
-    supabase.auth.getSession().then(({ data, error }) => {
       if (!active) return;
 
-      if (error) {
-        setIsError(true);
-        setMessage("We couldn't verify your session. Please try again.");
-      } else if (data.session) {
-        redirectUser(
-          getAdminDestination(data.session.user) ?? "/home"
-        );
+      if (event === "PASSWORD_RECOVERY" && session) {
+        redirectUser("/forgetpassword");
+        return;
+      }
+
+      if (
+        (event === "INITIAL_SESSION" || event === "SIGNED_IN") &&
+        session?.user
+      ) {
+        redirectUser(getAdminDestination(session.user) ?? "/home");
       }
     });
+
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!active) return;
+
+        if (error) {
+          setIsError(true);
+          setMessage("We couldn't verify your session. Please sign in again.");
+          setCheckingSession(false);
+          return;
+        }
+
+        if (data.session?.user) {
+          redirectUser(getAdminDestination(data.session.user) ?? "/home");
+          return;
+        }
+
+        setCheckingSession(false);
+      })
+      .catch(() => {
+        if (active) setCheckingSession(false);
+      });
 
     return () => {
       active = false;
@@ -94,426 +190,671 @@ export default function RegisterScreen() {
     };
   }, [redirectUser]);
 
-  // Email authentication
-  async function handleSubmit() {
-    if (loading) return;
+  const switchMode = (nextMode: AuthMode) => {
+    if (loading || mode === nextMode) return;
+    setMode(nextMode);
+    setMessage("");
+    setIsError(false);
+  };
 
-    setLoading(true);
+  // Email & password sign-in / registration
+  async function handleSubmit() {
+    if (loading || authRequestInFlight.current) return;
+    Keyboard.dismiss();
+
+    const trimmedEmail = email.trim().toLowerCase();
+    const trimmedName = fullName.trim();
+
     setMessage("");
     setIsError(false);
 
+    if (mode === "sign-up" && trimmedName.length < 2) {
+      setIsError(true);
+      setMessage("Please enter your full name (at least 2 characters).");
+      return;
+    }
+
+    if (!trimmedEmail || !isValidEmail(trimmedEmail)) {
+      setIsError(true);
+      setMessage("Please enter a valid email address.");
+      return;
+    }
+
+    if (password.length < 8) {
+      setIsError(true);
+      setMessage("Password must be at least 8 characters long.");
+      return;
+    }
+
+    if (mode === "sign-up" && password !== confirmPassword) {
+      setIsError(true);
+      setMessage("Your passwords don't match. Please double-check them.");
+      return;
+    }
+
+    authRequestInFlight.current = true;
+    setLoading(true);
+
     try {
       if (mode === "sign-in") {
-        const { data, error } =
-          await supabase.auth.signInWithPassword({
-            email: email.trim(),
-            password,
-          });
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password,
+        });
 
         if (error) throw error;
+        if (!data.user) {
+          throw new Error("Could not retrieve your account profile.");
+        }
 
-        redirectUser(
-          getAdminDestination(data.user) ?? "/home"
-        );
-
+        redirectUser(getAdminDestination(data.user) ?? "/home");
         return;
       }
 
       const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
+        email: trimmedEmail,
         password,
         options: {
           emailRedirectTo: redirectTo,
+          data: {
+            full_name: trimmedName,
+          },
         },
       });
 
       if (error) throw error;
 
-      if (data.session) {
-        redirectUser(
-          getAdminDestination(data.session.user) ?? "/home"
-        );
+      if (data.session?.user) {
+        redirectUser(getAdminDestination(data.session.user) ?? "/home");
         return;
       }
 
+      setIsError(false);
       setMessage(
-        "Check your email for a link to finish creating your account."
+        "Account created! Check your email inbox and tap the verification link to open ServeNext."
       );
     } catch (error) {
       setIsError(true);
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "We couldn't complete that request. Please try again."
-      );
+      setMessage(getFriendlyAuthError(error));
     } finally {
+      authRequestInFlight.current = false;
       setLoading(false);
     }
   }
 
-  // Google OAuth for Expo / React Native
+  // Native mobile Google OAuth returning straight to servenext://auth/callback
   async function handleGoogleSignIn() {
-    if (loading) return;
+    if (loading || authRequestInFlight.current) return;
+    Keyboard.dismiss();
 
+    authRequestInFlight.current = true;
     setLoading(true);
     setGoogleLoading(true);
     setMessage("");
     setIsError(false);
 
     try {
-      const { data, error } =
-        await supabase.auth.signInWithOAuth({
-          provider: "google",
-          options: {
-            redirectTo,
-            skipBrowserRedirect: true,
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo,
+          skipBrowserRedirect: true,
+          queryParams: {
+            access_type: "offline",
+            prompt: "select_account",
           },
-        });
+        },
+      });
 
       if (error) throw error;
-      if (!data.url) throw new Error("Google login URL was not created.");
+      if (!data.url) {
+        throw new Error("Google sign-in could not be started. Please try again.");
+      }
 
       const result = await WebBrowser.openAuthSessionAsync(
         data.url,
-        redirectTo
+        redirectTo,
+        { preferEphemeralSession: false }
       );
+
+      if (result.type === "cancel" || result.type === "dismiss") {
+        // User backed out of Google account selection — no alarming error needed
+        return;
+      }
 
       if (result.type !== "success" || !result.url) {
+        throw new Error("Google authentication did not finish. Please try again.");
+      }
+
+      const outcome = await completeAuthFromUrl(result.url);
+
+      if (outcome.kind === "authenticated") {
+        redirectUser(outcome.destination);
         return;
       }
 
-      const callbackUrl = new URL(result.url);
-      const code = callbackUrl.searchParams.get("code");
-
-      if (code) {
-        const { data: sessionData, error: sessionError } =
-          await supabase.auth.exchangeCodeForSession(code);
-
-        if (sessionError) throw sessionError;
-
-        if (sessionData.user) {
-          redirectUser(
-            getAdminDestination(sessionData.user) ?? "/home"
-          );
-        }
-
+      if (outcome.kind === "recovery") {
+        redirectUser("/forgetpassword");
         return;
       }
 
-      // Handle OAuth responses using access and refresh tokens
-      const hashParams = new URLSearchParams(
-        callbackUrl.hash.replace(/^#/, "")
+      // Check session fallback in case deep link completed authentication already
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData.session?.user) {
+        redirectUser(getAdminDestination(sessionData.session.user) ?? "/home");
+        return;
+      }
+
+      throw new Error(
+        "Could not complete Google sign-in. Please verify your redirect URL configuration."
       );
-
-      const accessToken = hashParams.get("access_token");
-      const refreshToken = hashParams.get("refresh_token");
-
-      if (accessToken && refreshToken) {
-        const { data: sessionData, error: sessionError } =
-          await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-
-        if (sessionError) throw sessionError;
-
-        redirectUser(
-          getAdminDestination(sessionData.user) ?? "/home"
-        );
-      } else {
-        throw new Error("Could not complete Google authentication.");
-      }
     } catch (error) {
       setIsError(true);
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "We couldn't sign in with Google. Please try again."
-      );
+      setMessage(getFriendlyAuthError(error));
     } finally {
+      authRequestInFlight.current = false;
       setLoading(false);
       setGoogleLoading(false);
     }
   }
 
-  const isDark = false;
-
-  const colors = {
-    text: isDark ? "#F5F3FF" : "#191329",
-    muted: isDark ? "#AAA3BB" : "#706B80",
-    card: isDark ? "#151225" : "#FFFFFF",
-    border: isDark ? "#302844" : "#E8E2F0",
-    input: isDark ? "#151225" : "#FFFFFF",
-    tabBackground: isDark ? "#201A35" : "#F1EDFA",
-    activeTab: isDark ? "#151225" : "#FFFFFF",
-    purple: isDark ? "#A78BFA" : "#7C3AED",
-  };
+  if (checkingSession) {
+    return (
+      <SafeAreaView
+        className="flex-1 items-center justify-center px-6"
+        style={{ backgroundColor: colors.bg }}
+      >
+        <Animated.View
+          entering={FadeIn.duration(300)}
+          className="items-center gap-4"
+        >
+          <View className="h-16 w-16 items-center justify-center overflow-hidden rounded-2xl bg-[#7C3AED]">
+            <Image
+              source={require("@/assets/images/servenext-logo.png")}
+              className="h-full w-full"
+              resizeMode="cover"
+            />
+          </View>
+          <Text
+            className="text-xl font-extrabold tracking-tight"
+            style={{ color: colors.text }}
+          >
+            ServeNext
+          </Text>
+          <View className="h-24 w-48">
+            <Loading label="Checking your session..." />
+          </View>
+        </Animated.View>
+      </SafeAreaView>
+    );
+  }
 
   return (
-    <SafeAreaView className="flex-1 bg-[#F8F7FC] dark:bg-[#090714]">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: colors.bg }}>
       <KeyboardAvoidingView
         className="flex-1"
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         <ScrollView
-          contentContainerClassName="flex-grow items-center justify-center px-4 py-5"
+          contentContainerStyle={{
+            flexGrow: 1,
+            justifyContent: "center",
+            paddingHorizontal: 18,
+            paddingVertical: 24,
+          }}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           <Animated.View
-            entering={FadeInDown.duration(400)}
-            className="w-full max-w-[400px] rounded-2xl border border-[#E8E2F0] bg-white p-5 shadow-2xl dark:border-[#302844] dark:bg-[#151225]"
+            entering={FadeInDown.duration(380).springify().damping(18)}
+            layout={LinearTransition.duration(220)}
+            className="mx-auto w-full max-w-[420px] rounded-[28px] border p-6"
+            style={{
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+              shadowColor: isDark ? "#000000" : "#7C3AED",
+              shadowOpacity: isDark ? 0.35 : 0.08,
+              shadowRadius: 24,
+              shadowOffset: { width: 0, height: 10 },
+              elevation: 6,
+            }}
           >
-            {/* Logo and brand */}
-            <Pressable
-              onPress={() => router.replace("/" as Href)}
-              className="mb-5 flex-row items-center gap-2.5"
-            >
-              <View className="h-10 w-10 items-center justify-center rounded-xl bg-[#7C3AED]">
-                <Text className="text-xl font-black text-white">
-                  S
-                </Text>
+            {/* Brand Header */}
+            <View className="mb-6 flex-row items-center justify-between">
+              <View className="flex-row items-center gap-3">
+                <View className="h-11 w-11 items-center justify-center overflow-hidden rounded-[14px] bg-[#7C3AED]">
+                  <Image
+                    source={require("@/assets/images/servenext-logo.png")}
+                    className="h-full w-full"
+                    resizeMode="cover"
+                  />
+                </View>
+                <View>
+                  <Text
+                    className="text-[19px] font-extrabold tracking-tight"
+                    style={{ color: colors.text }}
+                  >
+                    ServeNext
+                  </Text>
+                  <Text
+                    className="text-[11px] font-medium"
+                    style={{ color: colors.muted }}
+                  >
+                    Connected teams & services
+                  </Text>
+                </View>
               </View>
+            </View>
 
-              <Text className="text-[17px] font-bold tracking-tight text-[#191329] dark:text-[#F5F3FF]">
-                ServeNext
+            {/* Heading */}
+            <View className="mb-5">
+              <Text
+                className="text-[28px] font-extrabold leading-[34px] tracking-tight"
+                style={{ color: colors.text }}
+              >
+                {mode === "sign-in" ? "Welcome back" : "Create your account"}
+              </Text>
+              <Text
+                className="mt-1.5 text-sm leading-5"
+                style={{ color: colors.muted }}
+              >
+                {mode === "sign-in"
+                  ? "Sign in to continue your conversations, queues, and updates."
+                  : "Set up your ServeNext profile in seconds."}
+              </Text>
+            </View>
+
+            {/* Mode Switcher */}
+            <View
+              className="mb-5 flex-row gap-1 rounded-[14px] p-1"
+              style={{ backgroundColor: colors.tabBg }}
+            >
+              {(["sign-in", "sign-up"] as AuthMode[]).map((item) => {
+                const active = mode === item;
+                return (
+                  <Pressable
+                    key={item}
+                    onPress={() => switchMode(item)}
+                    className="min-h-11 flex-1 items-center justify-center rounded-[11px]"
+                    style={{
+                      backgroundColor: active ? colors.card : "transparent",
+                      shadowColor: "#000000",
+                      shadowOpacity: active ? (isDark ? 0.25 : 0.06) : 0,
+                      shadowRadius: 4,
+                      shadowOffset: { width: 0, height: 1 },
+                      elevation: active ? 2 : 0,
+                    }}
+                  >
+                    <Text
+                      className="text-[13px] font-bold"
+                      style={{ color: active ? colors.text : colors.muted }}
+                    >
+                      {item === "sign-in" ? "Sign in" : "Create account"}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Continue with Google */}
+            <Pressable
+              disabled={loading}
+              onPress={() => void handleGoogleSignIn()}
+              accessibilityRole="button"
+              accessibilityLabel="Continue with Google"
+              className="mb-4 min-h-[50px] flex-row items-center justify-center gap-3 rounded-2xl border px-4"
+              style={({ pressed }) => ({
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                opacity: loading && !googleLoading ? 0.5 : pressed ? 0.85 : 1,
+                transform: [{ scale: pressed && !loading ? 0.99 : 1 }],
+              })}
+            >
+              {googleLoading ? (
+                <ActivityIndicator size="small" color={colors.purple} />
+              ) : (
+                <GoogleMark />
+              )}
+              <Text
+                className="text-sm font-bold"
+                style={{ color: colors.text }}
+              >
+                {googleLoading
+                  ? "Connecting with Google..."
+                  : "Continue with Google"}
               </Text>
             </Pressable>
 
-            {/* Heading */}
-            <View className="mb-4">
-              <Text className="mb-1.5 text-[26px] font-bold leading-[32px] text-[#191329] dark:text-[#F5F3FF]">
-                {mode === "sign-in"
-                  ? "Welcome back"
-                  : "Create your account"}
-              </Text>
-
-              <Text className="text-sm leading-6 text-[#706B80] dark:text-[#AAA3BB]">
-                {mode === "sign-in"
-                  ? "Sign in to pick up where you left off."
-                  : "A few details and you're ready to get started."}
-              </Text>
-            </View>
-
-            {/* Authentication tabs */}
-            <View className="mb-4 flex-row gap-1 rounded-[13px] bg-[#F1EDFA] p-1 dark:bg-[#201A35]">
-              <Pressable
-                onPress={() => {
-                  setMode("sign-in");
-                  setMessage("");
-                }}
-                className={`min-h-10 flex-1 items-center justify-center rounded-[10px] ${
-                  mode === "sign-in"
-                    ? "bg-white shadow-sm dark:bg-[#151225]"
-                    : "bg-transparent"
-                }`}
+            {/* Divider */}
+            <View className="mb-4 flex-row items-center gap-3">
+              <View
+                className="h-px flex-1"
+                style={{ backgroundColor: colors.border }}
+              />
+              <Text
+                className="text-[11px] font-semibold uppercase tracking-wider"
+                style={{ color: colors.muted }}
               >
-                <Text
-                  className={`text-[13px] font-semibold ${
-                    mode === "sign-in"
-                      ? "text-[#191329] dark:text-[#F5F3FF]"
-                      : "text-[#706B80] dark:text-[#AAA3BB]"
-                  }`}
-                >
-                  Sign in
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => {
-                  setMode("sign-up");
-                  setMessage("");
-                }}
-                className={`min-h-10 flex-1 items-center justify-center rounded-[10px] ${
-                  mode === "sign-up"
-                    ? "bg-white shadow-sm dark:bg-[#151225]"
-                    : "bg-transparent"
-                }`}
-              >
-                <Text
-                  className={`text-[13px] font-semibold ${
-                    mode === "sign-up"
-                      ? "text-[#191329] dark:text-[#F5F3FF]"
-                      : "text-[#706B80] dark:text-[#AAA3BB]"
-                  }`}
-                >
-                  Create account
-                </Text>
-              </Pressable>
-            </View>
-
-            {/* Google button */}
-            <View className="mb-4 gap-3">
-              <Pressable
-                disabled={loading}
-                onPress={handleGoogleSignIn}
-                className="min-h-11 flex-row items-center justify-center gap-2.5 rounded-xl border border-[#E8E2F0] bg-white dark:border-[#302844] dark:bg-[#151225]"
-              >
-                {googleLoading ? (
-                  <ActivityIndicator
-                    size="small"
-                    color={colors.purple}
-                  />
-                ) : (
-                  <Text className="text-[19px] font-bold text-[#4285F4]">
-                    G
-                  </Text>
-                )}
-
-                <Text className="text-[13px] font-semibold text-[#191329] dark:text-[#F5F3FF]">
-                  {googleLoading
-                    ? "Connecting to Google..."
-                    : "Continue with Google"}
-                </Text>
-              </Pressable>
-
-              {/* Divider */}
-              <View className="flex-row items-center gap-3">
-                <View className="h-px flex-1 bg-[#E8E2F0] dark:bg-[#302844]" />
-
-                <Text className="text-[11px] text-[#706B80] dark:text-[#AAA3BB]">
-                  or continue with email
-                </Text>
-
-                <View className="h-px flex-1 bg-[#E8E2F0] dark:bg-[#302844]" />
-              </View>
-            </View>
-
-            {/* Email */}
-            <View className="mb-3 gap-2">
-              <Text className="text-xs font-semibold text-[#191329] dark:text-[#F5F3FF]">
-                Email address
+                or with email
               </Text>
-
-              <TextInput
-                value={email}
-                onChangeText={setEmail}
-                placeholder="you@example.com"
-                placeholderTextColor="#AAA3BB"
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="email"
-                textContentType="emailAddress"
-                className="min-h-11 rounded-xl border border-[#E8E2F0] bg-white px-[14px] text-sm text-[#191329] dark:border-[#302844] dark:bg-[#151225] dark:text-[#F5F3FF]"
+              <View
+                className="h-px flex-1"
+                style={{ backgroundColor: colors.border }}
               />
             </View>
 
-            {/* Password */}
-            <View className="mb-2 gap-2">
-              <Text className="text-xs font-semibold text-[#191329] dark:text-[#F5F3FF]">
-                Password
-              </Text>
-
-              <View className="min-h-11 flex-row items-center rounded-xl border border-[#E8E2F0] bg-white dark:border-[#302844] dark:bg-[#151225]">
-                <TextInput
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="At least 8 characters"
-                  placeholderTextColor="#AAA3BB"
-                  secureTextEntry={!showPassword}
-                  autoCapitalize="none"
-                  autoComplete={
-                    mode === "sign-in"
-                      ? "current-password"
-                      : "new-password"
-                  }
-                  textContentType={
-                    mode === "sign-in"
-                      ? "password"
-                      : "newPassword"
-                  }
-                  className="min-h-11 flex-1 px-[14px] text-sm text-[#191329] dark:text-[#F5F3FF]"
-                />
-
-                <Pressable
-                  onPress={() =>
-                    setShowPassword((visible) => !visible)
-                  }
-                  hitSlop={10}
-                  className="mr-2 h-[34px] w-[34px] items-center justify-center rounded-lg"
+            {/* Form Fields */}
+            <View className="gap-3.5">
+              {mode === "sign-up" && (
+                <Animated.View
+                  entering={FadeInDown.duration(220)}
+                  exiting={FadeOut.duration(150)}
+                  className="gap-1.5"
                 >
-                  {showPassword ? (
-                    <EyeOff size={18} color="#706B80" />
-                  ) : (
-                    <Eye size={18} color="#706B80" />
-                  )}
-                </Pressable>
+                  <Text
+                    className="text-xs font-bold"
+                    style={{ color: colors.text }}
+                  >
+                    Full name
+                  </Text>
+                  <View
+                    className="min-h-[48px] flex-row items-center rounded-2xl border px-3.5"
+                    style={{
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                    }}
+                  >
+                    <User size={18} color={colors.muted} />
+                    <TextInput
+                      value={fullName}
+                      onChangeText={setFullName}
+                      placeholder="Alex Mensah"
+                      placeholderTextColor="#9CA3AF"
+                      autoCapitalize="words"
+                      autoComplete="name"
+                      textContentType="name"
+                      returnKeyType="next"
+                      editable={!loading}
+                      className="min-h-[48px] flex-1 pl-3 text-sm"
+                      style={{ color: colors.text }}
+                    />
+                  </View>
+                </Animated.View>
+              )}
+
+              {/* Email */}
+              <View className="gap-1.5">
+                <Text
+                  className="text-xs font-bold"
+                  style={{ color: colors.text }}
+                >
+                  Email address
+                </Text>
+                <View
+                  className="min-h-[48px] flex-row items-center rounded-2xl border px-3.5"
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                  }}
+                >
+                  <Mail size={18} color={colors.muted} />
+                  <TextInput
+                    value={email}
+                    onChangeText={setEmail}
+                    placeholder="you@example.com"
+                    placeholderTextColor="#9CA3AF"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="email"
+                    textContentType="emailAddress"
+                    returnKeyType="next"
+                    editable={!loading}
+                    className="min-h-[48px] flex-1 pl-3 text-sm"
+                    style={{ color: colors.text }}
+                  />
+                </View>
               </View>
+
+              {/* Password */}
+              <View className="gap-1.5">
+                <View className="flex-row items-center justify-between">
+                  <Text
+                    className="text-xs font-bold"
+                    style={{ color: colors.text }}
+                  >
+                    Password
+                  </Text>
+                  {mode === "sign-in" && (
+                    <Pressable
+                      disabled={loading}
+                      onPress={() => router.push("/forgetpassword" as Href)}
+                      hitSlop={8}
+                    >
+                      <Text
+                        className="text-xs font-bold"
+                        style={{ color: colors.purple }}
+                      >
+                        Forgot password?
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+                <View
+                  className="min-h-[48px] flex-row items-center rounded-2xl border pl-3.5 pr-1.5"
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                  }}
+                >
+                  <Lock size={18} color={colors.muted} />
+                  <TextInput
+                    value={password}
+                    onChangeText={setPassword}
+                    placeholder="At least 8 characters"
+                    placeholderTextColor="#9CA3AF"
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    autoComplete={
+                      mode === "sign-in" ? "current-password" : "new-password"
+                    }
+                    textContentType={
+                      mode === "sign-in" ? "password" : "newPassword"
+                    }
+                    returnKeyType={mode === "sign-in" ? "go" : "next"}
+                    onSubmitEditing={
+                      mode === "sign-in" ? () => void handleSubmit() : undefined
+                    }
+                    editable={!loading}
+                    className="min-h-[48px] flex-1 px-3 text-sm"
+                    style={{ color: colors.text }}
+                  />
+                  <Pressable
+                    onPress={() => setShowPassword((v) => !v)}
+                    hitSlop={10}
+                    accessibilityLabel={
+                      showPassword ? "Hide password" : "Show password"
+                    }
+                    className="h-9 w-9 items-center justify-center rounded-xl"
+                  >
+                    {showPassword ? (
+                      <EyeOff size={18} color={colors.muted} />
+                    ) : (
+                      <Eye size={18} color={colors.muted} />
+                    )}
+                  </Pressable>
+                </View>
+
+                {/* Password strength meter on Sign Up */}
+                {mode === "sign-up" && password.length > 0 && (
+                  <View className="mt-1 flex-row items-center gap-2">
+                    <View className="flex-1 flex-row gap-1">
+                      {[1, 2, 3, 4].map((step) => (
+                        <View
+                          key={step}
+                          className="h-1.5 flex-1 rounded-full"
+                          style={{
+                            backgroundColor:
+                              passwordStrength.score >= step
+                                ? passwordStrength.color
+                                : colors.border,
+                          }}
+                        />
+                      ))}
+                    </View>
+                    <Text
+                      className="text-[11px] font-bold"
+                      style={{ color: passwordStrength.color }}
+                    >
+                      {passwordStrength.label}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Confirm Password on Sign Up */}
+              {mode === "sign-up" && (
+                <Animated.View
+                  entering={FadeInDown.duration(220)}
+                  exiting={FadeOut.duration(150)}
+                  className="gap-1.5"
+                >
+                  <Text
+                    className="text-xs font-bold"
+                    style={{ color: colors.text }}
+                  >
+                    Confirm password
+                  </Text>
+                  <View
+                    className="min-h-[48px] flex-row items-center rounded-2xl border pl-3.5 pr-1.5"
+                    style={{
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                    }}
+                  >
+                    <Lock size={18} color={colors.muted} />
+                    <TextInput
+                      value={confirmPassword}
+                      onChangeText={setConfirmPassword}
+                      placeholder="Re-enter your password"
+                      placeholderTextColor="#9CA3AF"
+                      secureTextEntry={!showConfirmPassword}
+                      autoCapitalize="none"
+                      autoComplete="new-password"
+                      textContentType="newPassword"
+                      returnKeyType="go"
+                      onSubmitEditing={() => void handleSubmit()}
+                      editable={!loading}
+                      className="min-h-[48px] flex-1 px-3 text-sm"
+                      style={{ color: colors.text }}
+                    />
+                    <Pressable
+                      onPress={() => setShowConfirmPassword((v) => !v)}
+                      hitSlop={10}
+                      className="h-9 w-9 items-center justify-center rounded-xl"
+                    >
+                      {showConfirmPassword ? (
+                        <EyeOff size={18} color={colors.muted} />
+                      ) : (
+                        <Eye size={18} color={colors.muted} />
+                      )}
+                    </Pressable>
+                  </View>
+                </Animated.View>
+              )}
+
+              {/* Feedback Message */}
+              {message !== "" && (
+                <Animated.View
+                  entering={FadeIn.duration(200)}
+                  className="flex-row items-start gap-2.5 rounded-2xl border px-3.5 py-3"
+                  style={{
+                    backgroundColor: isError
+                      ? isDark
+                        ? "#321A29"
+                        : "#FEF2F2"
+                      : isDark
+                        ? "#201A35"
+                        : "#F1EDFA",
+                    borderColor: isError
+                      ? isDark
+                        ? "#7F1D1D"
+                        : "#FECACA"
+                      : colors.border,
+                  }}
+                >
+                  {isError ? (
+                    <AlertCircle size={17} color="#EF4444" style={{ marginTop: 1 }} />
+                  ) : (
+                    <CheckCircle2
+                      size={17}
+                      color={isDark ? "#A78BFA" : "#10B981"}
+                      style={{ marginTop: 1 }}
+                    />
+                  )}
+                  <Text
+                    className="flex-1 text-xs leading-[18px]"
+                    style={{
+                      color: isError
+                        ? isDark
+                          ? "#FCA5A5"
+                          : "#B91C1C"
+                        : colors.text,
+                    }}
+                  >
+                    {message}
+                  </Text>
+                </Animated.View>
+              )}
+
+              {/* Submit Button */}
+              <Pressable
+                disabled={loading}
+                onPress={() => void handleSubmit()}
+                accessibilityRole="button"
+                className="mt-1 min-h-[52px] flex-row items-center justify-center gap-2 rounded-2xl"
+                style={({ pressed }) => ({
+                  backgroundColor: colors.purple,
+                  opacity: loading ? 0.78 : pressed ? 0.88 : 1,
+                  transform: [{ scale: pressed && !loading ? 0.99 : 1 }],
+                })}
+              >
+                {loading && !googleLoading ? (
+                  <>
+                    <ActivityIndicator size="small" color={colors.onPurple} />
+                    <Text
+                      className="text-sm font-extrabold"
+                      style={{ color: colors.onPurple }}
+                    >
+                      {mode === "sign-in"
+                        ? "Signing in..."
+                        : "Creating account..."}
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <Text
+                      className="text-sm font-extrabold"
+                      style={{ color: colors.onPurple }}
+                    >
+                      {mode === "sign-in" ? "Sign in" : "Create account"}
+                    </Text>
+                    <ArrowRight size={18} color={colors.onPurple} />
+                  </>
+                )}
+              </Pressable>
             </View>
 
-            {/* Forgot password */}
-            {mode === "sign-in" && (
-              <View className="mb-3 mt-1 items-end">
-                <Pressable
-                  onPress={() =>
-                    router.push("/forgetpassword" as Href)
-                  }
-                >
-                  <Text className="text-xs font-semibold text-[#7C3AED] dark:text-[#A78BFA]">
-                    Forgot password?
-                  </Text>
-                </Pressable>
-              </View>
-            )}
-
-            {/* Feedback message */}
-            {message !== "" && (
-              <View
-                className={`mb-3 rounded-[10px] border px-3 py-[11px] ${
-                  isError
-                    ? "border-red-200 bg-red-50 dark:border-red-900 dark:bg-[#321A29]"
-                    : "border-[#E8E2F0] bg-[#F1EDFA] dark:border-[#302844] dark:bg-[#201A35]"
-                }`}
+            {/* Footer Trust Note */}
+            <View className="mt-5 flex-row items-center justify-center gap-1.5">
+              <ShieldCheck size={14} color={colors.muted} />
+              <Text
+                className="text-[11px] font-medium"
+                style={{ color: colors.muted }}
               >
-                <Text
-                  className={`text-xs leading-5 ${
-                    isError
-                      ? "text-red-700 dark:text-red-300"
-                      : "text-[#191329] dark:text-[#F5F3FF]"
-                  }`}
-                >
-                  {message}
-                </Text>
-              </View>
-            )}
-
-            {/* Submit button */}
-            <Pressable
-              disabled={loading}
-              onPress={handleSubmit}
-              className={`min-h-11 flex-row items-center justify-center gap-2 rounded-xl bg-[#7C3AED] dark:bg-[#A78BFA] ${
-                loading ? "opacity-75" : "active:opacity-80"
-              }`}
-            >
-              {loading ? (
-                <>
-                  <ActivityIndicator
-                    size="small"
-                    color="#FFFFFF"
-                  />
-
-                  <Text className="text-sm font-bold text-white dark:text-[#1B1530]">
-                    {mode === "sign-in"
-                      ? "Signing in..."
-                      : "Creating account..."}
-                  </Text>
-                </>
-              ) : (
-                <>
-                  <Text className="text-sm font-bold text-white dark:text-[#1B1530]">
-                    {mode === "sign-in"
-                      ? "Sign in"
-                      : "Create account"}
-                  </Text>
-
-                  <ArrowRight
-                    size={18}
-                    color={isDark ? "#1B1530" : "#FFFFFF"}
-                  />
-                </>
-              )}
-            </Pressable>
+                Protected with secure session persistence
+              </Text>
+            </View>
           </Animated.View>
         </ScrollView>
       </KeyboardAvoidingView>

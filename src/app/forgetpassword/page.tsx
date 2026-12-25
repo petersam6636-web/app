@@ -1,7 +1,8 @@
-
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -10,22 +11,37 @@ import {
   TextInput,
   View,
 } from "react-native";
-
 import { SafeAreaView } from "react-native-safe-area-context";
-import Animated, { FadeInDown } from "react-native-reanimated";
-import { ArrowRight, LockKeyhole } from "lucide-react-native";
+import Animated, { FadeIn, FadeInDown } from "react-native-reanimated";
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
+  LockKeyhole,
+  Mail,
+} from "lucide-react-native";
 import { useRouter, type Href } from "expo-router";
 import * as Linking from "expo-linking";
 import { useColorScheme } from "nativewind";
-import { supabase } from "@/lib/supabase-client";
 
-type AuthState = "request" | "update";
+import { supabase } from "@/lib/supabase-client";
+import {
+  completeAuthFromUrl,
+  getFriendlyAuthError,
+  getResetRedirectUrl,
+  isValidEmail,
+} from "@/lib/auth-utils";
 
 export default function ForgetPasswordScreen() {
   const router = useRouter();
   const { colorScheme } = useColorScheme();
-
+  const url = Linking.useURL();
   const isDark = colorScheme === "dark";
+  const processedUrlsRef = useRef<Set<string>>(new Set());
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -41,31 +57,30 @@ export default function ForgetPasswordScreen() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const colors = {
+    bg: isDark ? "#090714" : "#F8F7FC",
+    card: isDark ? "#151225" : "#FFFFFF",
+    surface: isDark ? "#0F0C1C" : "#F8F7FC",
     text: isDark ? "#F5F3FF" : "#191329",
     muted: isDark ? "#AAA3BB" : "#706B80",
     border: isDark ? "#302844" : "#E8E2F0",
     purple: isDark ? "#A78BFA" : "#7C3AED",
+    onPurple: isDark ? "#1B1530" : "#FFFFFF",
   };
 
-  // Listen for Supabase password recovery
+  // Listen for Supabase password recovery deep link and auth event
   useEffect(() => {
     let active = true;
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
-      if (
-        active &&
-        event === "PASSWORD_RECOVERY" &&
-        session
-      ) {
+      if (active && event === "PASSWORD_RECOVERY" && session) {
         setCanReset(true);
         setMessage("");
         setIsError(false);
       }
     });
 
-    // Check existing recovery session
     supabase.auth.getSession().then(({ data }) => {
       if (active && data.session) {
         setCanReset(true);
@@ -78,13 +93,33 @@ export default function ForgetPasswordScreen() {
     };
   }, []);
 
-  // Request password reset
+  useEffect(() => {
+    if (!url || processedUrlsRef.current.has(url)) return;
+    if (!url.includes("forgetpassword") && !url.includes("recovery")) return;
+
+    processedUrlsRef.current.add(url);
+    void completeAuthFromUrl(url)
+      .then((outcome) => {
+        if (outcome.kind === "recovery" || outcome.kind === "authenticated") {
+          setCanReset(true);
+          setMessage("");
+          setIsError(false);
+        }
+      })
+      .catch((error) => {
+        setIsError(true);
+        setMessage(getFriendlyAuthError(error));
+      });
+  }, [url]);
+
   async function handleRequestReset() {
     if (loading) return;
+    Keyboard.dismiss();
 
-    if (!email.trim()) {
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !isValidEmail(trimmedEmail)) {
       setIsError(true);
-      setMessage("Please enter your email address.");
+      setMessage("Please enter a valid email address.");
       return;
     }
 
@@ -93,36 +128,26 @@ export default function ForgetPasswordScreen() {
     setIsError(false);
 
     try {
-      const { error } =
-        await supabase.auth.resetPasswordForEmail(
-          email.trim(),
-          {
-            redirectTo: Linking.createURL("forgetpassword", {
-              scheme: "servenext",
-            }),
-          }
-        );
-
+      const { error } = await supabase.auth.resetPasswordForEmail(
+        trimmedEmail,
+        { redirectTo: getResetRedirectUrl() }
+      );
       if (error) throw error;
 
       setMessage(
-        "If an account exists for that email, a password reset link is on its way."
+        "If an account exists for that email, a secure reset link is on its way to open directly in ServeNext."
       );
     } catch (error) {
       setIsError(true);
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "We couldn't send the reset link. Please try again."
-      );
+      setMessage(getFriendlyAuthError(error));
     } finally {
       setLoading(false);
     }
   }
 
-  // Update password
   async function handleUpdatePassword() {
     if (loading) return;
+    Keyboard.dismiss();
 
     setMessage("");
     setIsError(false);
@@ -142,270 +167,317 @@ export default function ForgetPasswordScreen() {
     setLoading(true);
 
     try {
-      const { error } = await supabase.auth.updateUser({
-        password,
-      });
-
+      const { error } = await supabase.auth.updateUser({ password });
       if (error) throw error;
 
-      setMessage(
-        "Your password has been updated. Taking you to sign in..."
-      );
-
+      setMessage("Your password has been updated. Taking you to sign in...");
       setTimeout(() => {
         router.replace("/" as Href);
       }, 900);
     } catch (error) {
       setIsError(true);
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "We couldn't update your password. Please try again."
-      );
+      setMessage(getFriendlyAuthError(error));
     } finally {
       setLoading(false);
     }
   }
 
-  // Reusable input styling
-  const inputClass =
-    "min-h-12 w-full rounded-xl border border-[#E8E2F0] bg-white px-[14px] text-sm text-[#191329] dark:border-[#302844] dark:bg-[#151225] dark:text-[#F5F3FF]";
-
-  const labelClass =
-    "text-xs font-semibold text-[#191329] dark:text-[#F5F3FF]";
-
   return (
-    <SafeAreaView className="flex-1 bg-[#F8F7FC] dark:bg-[#090714]">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: colors.bg }}>
       <KeyboardAvoidingView
         className="flex-1"
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         <ScrollView
-          contentContainerClassName="flex-grow items-center justify-center gap-[22px] px-5 pb-5 pt-9 max-[480px]:px-[14px] max-[480px]:pt-7"
+          contentContainerStyle={{
+            flexGrow: 1,
+            justifyContent: "center",
+            paddingHorizontal: 18,
+            paddingVertical: 24,
+          }}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {/* Recovery Card */}
           <Animated.View
-            entering={FadeInDown.duration(400)}
-            className="w-full max-w-[440px] rounded-3xl border border-[#E8E2F0] bg-white p-[38px] shadow-xl dark:border-[#302844] dark:bg-[#151225] max-[480px]:mt-[6vh] max-[480px]:rounded-[20px] max-[480px]:px-[22px] max-[480px]:py-7"
+            entering={FadeInDown.duration(360).springify().damping(18)}
+            className="mx-auto w-full max-w-[420px] rounded-[28px] border p-6"
+            style={{
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+              shadowColor: isDark ? "#000000" : "#7C3AED",
+              shadowOpacity: isDark ? 0.35 : 0.08,
+              shadowRadius: 24,
+              shadowOffset: { width: 0, height: 10 },
+              elevation: 6,
+            }}
           >
             {/* Brand */}
             <Pressable
               onPress={() => router.replace("/" as Href)}
-              className="flex-row items-center gap-2.5"
+              className="flex-row items-center gap-2.5 self-start"
             >
-              <View className="h-10 w-10 items-center justify-center rounded-xl bg-[#7C3AED]">
-                <Text className="text-xl font-black text-white">
-                  S
-                </Text>
+              <View className="h-10 w-10 overflow-hidden rounded-xl bg-[#7C3AED]">
+                <Image
+                  source={require("@/assets/images/servenext-logo.png")}
+                  className="h-full w-full"
+                  resizeMode="cover"
+                />
               </View>
-
-              <Text className="text-[17px] font-bold tracking-tight text-[#191329] dark:text-[#F5F3FF]">
+              <Text
+                className="text-[18px] font-extrabold tracking-tight"
+                style={{ color: colors.text }}
+              >
                 ServeNext
               </Text>
             </Pressable>
 
             {/* Heading */}
-            <View className="mb-6 mt-[34px]">
-              <Text className="text-[10px] font-bold tracking-[2px] text-[#7C3AED] dark:text-[#A78BFA]">
-                ACCOUNT RECOVERY
+            <View className="mb-6 mt-7">
+              <Text
+                className="text-[10px] font-extrabold uppercase tracking-[2px]"
+                style={{ color: colors.purple }}
+              >
+                Account Recovery
               </Text>
-
-              <Text className="mb-[7px] mt-[9px] text-[30px] font-bold leading-[36px] tracking-tight text-[#191329] dark:text-[#F5F3FF]">
-                {canReset
-                  ? "Choose a new password"
-                  : "Forgot your password?"}
+              <Text
+                className="mt-2 text-[27px] font-extrabold leading-[33px] tracking-tight"
+                style={{ color: colors.text }}
+              >
+                {canReset ? "Choose a new password" : "Forgot your password?"}
               </Text>
-
-              <Text className="text-sm leading-[23px] text-[#706B80] dark:text-[#AAA3BB]">
+              <Text
+                className="mt-1.5 text-sm leading-5"
+                style={{ color: colors.muted }}
+              >
                 {canReset
-                  ? "Create a new password to secure your account."
-                  : "Enter your email and we'll send you a secure reset link."}
+                  ? "Create a strong new password to protect your account."
+                  : "Enter your email and we'll send a secure link that opens directly in the app."}
               </Text>
             </View>
 
             {/* Form */}
-            <View className="mt-[23px] gap-[17px]">
-
+            <View className="gap-4">
               {!canReset ? (
-                /* Email input */
-                <View className="gap-2">
-                  <Text className={labelClass}>
+                <View className="gap-1.5">
+                  <Text
+                    className="text-xs font-bold"
+                    style={{ color: colors.text }}
+                  >
                     Email address
                   </Text>
-
-                  <TextInput
-                    value={email}
-                    onChangeText={setEmail}
-                    placeholder="you@example.com"
-                    placeholderTextColor="#AAA3BB"
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    autoComplete="email"
-                    textContentType="emailAddress"
-                    className={inputClass}
-                  />
+                  <View
+                    className="min-h-[48px] flex-row items-center rounded-2xl border px-3.5"
+                    style={{
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                    }}
+                  >
+                    <Mail size={18} color={colors.muted} />
+                    <TextInput
+                      value={email}
+                      onChangeText={setEmail}
+                      placeholder="you@example.com"
+                      placeholderTextColor="#9CA3AF"
+                      keyboardType="email-address"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      autoComplete="email"
+                      textContentType="emailAddress"
+                      returnKeyType="send"
+                      onSubmitEditing={() => void handleRequestReset()}
+                      className="min-h-[48px] flex-1 pl-3 text-sm"
+                      style={{ color: colors.text }}
+                    />
+                  </View>
                 </View>
               ) : (
                 <>
-                  {/* New password */}
-                  <View className="gap-2">
-                    <Text className={labelClass}>
+                  <View className="gap-1.5">
+                    <Text
+                      className="text-xs font-bold"
+                      style={{ color: colors.text }}
+                    >
                       New password
                     </Text>
-
-                    <View className="min-h-12 flex-row items-center rounded-xl border border-[#E8E2F0] bg-white dark:border-[#302844] dark:bg-[#151225]">
+                    <View
+                      className="min-h-[48px] flex-row items-center rounded-2xl border pl-3.5 pr-1.5"
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                      }}
+                    >
+                      <Lock size={18} color={colors.muted} />
                       <TextInput
                         value={password}
                         onChangeText={setPassword}
                         placeholder="At least 8 characters"
-                        placeholderTextColor="#AAA3BB"
+                        placeholderTextColor="#9CA3AF"
                         secureTextEntry={!showPassword}
                         autoCapitalize="none"
                         autoComplete="new-password"
                         textContentType="newPassword"
-                        className="min-h-12 flex-1 px-[14px] text-sm text-[#191329] dark:text-[#F5F3FF]"
+                        className="min-h-[48px] flex-1 px-3 text-sm"
+                        style={{ color: colors.text }}
                       />
-
                       <Pressable
-                        onPress={() =>
-                          setShowPassword(!showPassword)
-                        }
-                        className="mr-2 h-9 w-9 items-center justify-center"
+                        onPress={() => setShowPassword((v) => !v)}
+                        hitSlop={10}
+                        className="h-9 w-9 items-center justify-center rounded-xl"
                       >
-                        <Text className="text-xs font-semibold text-[#7C3AED] dark:text-[#A78BFA]">
-                          {showPassword ? "Hide" : "Show"}
-                        </Text>
+                        {showPassword ? (
+                          <EyeOff size={18} color={colors.muted} />
+                        ) : (
+                          <Eye size={18} color={colors.muted} />
+                        )}
                       </Pressable>
                     </View>
                   </View>
 
-                  {/* Confirm password */}
-                  <View className="gap-2">
-                    <Text className={labelClass}>
+                  <View className="gap-1.5">
+                    <Text
+                      className="text-xs font-bold"
+                      style={{ color: colors.text }}
+                    >
                       Confirm new password
                     </Text>
-
-                    <View className="min-h-12 flex-row items-center rounded-xl border border-[#E8E2F0] bg-white dark:border-[#302844] dark:bg-[#151225]">
+                    <View
+                      className="min-h-[48px] flex-row items-center rounded-2xl border pl-3.5 pr-1.5"
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                      }}
+                    >
+                      <Lock size={18} color={colors.muted} />
                       <TextInput
                         value={confirmPassword}
                         onChangeText={setConfirmPassword}
-                        placeholder="Enter your new password again"
-                        placeholderTextColor="#AAA3BB"
+                        placeholder="Re-enter your new password"
+                        placeholderTextColor="#9CA3AF"
                         secureTextEntry={!showConfirmPassword}
                         autoCapitalize="none"
                         autoComplete="new-password"
                         textContentType="newPassword"
-                        className="min-h-12 flex-1 px-[14px] text-sm text-[#191329] dark:text-[#F5F3FF]"
+                        onSubmitEditing={() => void handleUpdatePassword()}
+                        className="min-h-[48px] flex-1 px-3 text-sm"
+                        style={{ color: colors.text }}
                       />
-
                       <Pressable
-                        onPress={() =>
-                          setShowConfirmPassword(!showConfirmPassword)
-                        }
-                        className="mr-2 h-9 w-9 items-center justify-center"
+                        onPress={() => setShowConfirmPassword((v) => !v)}
+                        hitSlop={10}
+                        className="h-9 w-9 items-center justify-center rounded-xl"
                       >
-                        <Text className="text-xs font-semibold text-[#7C3AED] dark:text-[#A78BFA]">
-                          {showConfirmPassword ? "Hide" : "Show"}
-                        </Text>
+                        {showConfirmPassword ? (
+                          <EyeOff size={18} color={colors.muted} />
+                        ) : (
+                          <Eye size={18} color={colors.muted} />
+                        )}
                       </Pressable>
                     </View>
                   </View>
                 </>
               )}
 
-              {/* Feedback */}
               {message !== "" && (
-                <View
-                  className={`rounded-[10px] border px-3 py-[11px] ${
-                    isError
-                      ? "border-red-200 bg-red-50 dark:border-red-900 dark:bg-[#321A29]"
-                      : "border-[#E8E2F0] bg-[#F1EDFA] dark:border-[#302844] dark:bg-[#201A35]"
-                  }`}
+                <Animated.View
+                  entering={FadeIn.duration(200)}
+                  className="flex-row items-start gap-2.5 rounded-2xl border px-3.5 py-3"
+                  style={{
+                    backgroundColor: isError
+                      ? isDark
+                        ? "#321A29"
+                        : "#FEF2F2"
+                      : isDark
+                        ? "#201A35"
+                        : "#F1EDFA",
+                    borderColor: isError
+                      ? isDark
+                        ? "#7F1D1D"
+                        : "#FECACA"
+                      : colors.border,
+                  }}
                 >
+                  {isError ? (
+                    <AlertCircle size={17} color="#EF4444" style={{ marginTop: 1 }} />
+                  ) : (
+                    <CheckCircle2
+                      size={17}
+                      color={isDark ? "#A78BFA" : "#10B981"}
+                      style={{ marginTop: 1 }}
+                    />
+                  )}
                   <Text
-                    className={`text-xs leading-5 ${
-                      isError
-                        ? "text-red-700 dark:text-red-300"
-                        : "text-[#191329] dark:text-[#F5F3FF]"
-                    }`}
+                    className="flex-1 text-xs leading-[18px]"
+                    style={{
+                      color: isError
+                        ? isDark
+                          ? "#FCA5A5"
+                          : "#B91C1C"
+                        : colors.text,
+                    }}
                   >
                     {message}
                   </Text>
-                </View>
+                </Animated.View>
               )}
 
-              {/* Submit */}
               <Pressable
                 disabled={loading}
-                onPress={
-                  canReset
-                    ? handleUpdatePassword
-                    : handleRequestReset
+                onPress={() =>
+                  void (canReset ? handleUpdatePassword() : handleRequestReset())
                 }
-                className={`min-h-[50px] flex-row items-center justify-center gap-2 rounded-xl bg-[#7C3AED] dark:bg-[#A78BFA] ${
-                  loading ? "opacity-75" : "active:opacity-80"
-                }`}
+                className="min-h-[52px] flex-row items-center justify-center gap-2 rounded-2xl"
+                style={({ pressed }) => ({
+                  backgroundColor: colors.purple,
+                  opacity: loading ? 0.78 : pressed ? 0.88 : 1,
+                })}
               >
                 {loading ? (
                   <>
-                    <ActivityIndicator
-                      size="small"
-                      color={isDark ? "#1B1530" : "#FFFFFF"}
-                    />
-
-                    <Text className="text-sm font-bold text-white dark:text-[#1B1530]">
-                      {canReset
-                        ? "Updating password..."
-                        : "Sending link..."}
+                    <ActivityIndicator size="small" color={colors.onPurple} />
+                    <Text
+                      className="text-sm font-extrabold"
+                      style={{ color: colors.onPurple }}
+                    >
+                      {canReset ? "Updating password..." : "Sending link..."}
                     </Text>
                   </>
                 ) : (
                   <>
-                    <Text className="text-sm font-bold text-white dark:text-[#1B1530]">
-                      {canReset
-                        ? "Update password"
-                        : "Send reset link"}
+                    <Text
+                      className="text-sm font-extrabold"
+                      style={{ color: colors.onPurple }}
+                    >
+                      {canReset ? "Update password" : "Send reset link"}
                     </Text>
-
-                    <ArrowRight
-                      size={18}
-                      color={isDark ? "#1B1530" : "#FFFFFF"}
-                    />
+                    <ArrowRight size={18} color={colors.onPurple} />
                   </>
                 )}
               </Pressable>
             </View>
 
-            {/* Back to sign in */}
             <Pressable
               onPress={() => router.replace("/" as Href)}
-              className="mt-[18px] self-start"
+              className="mt-5 flex-row items-center justify-center gap-1.5 py-1"
             >
-              <Text className="text-xs font-semibold text-[#7C3AED] dark:text-[#A78BFA]">
+              <ArrowLeft size={15} color={colors.purple} />
+              <Text
+                className="text-xs font-bold"
+                style={{ color: colors.purple }}
+              >
                 Back to sign in
               </Text>
             </Pressable>
 
-            {/* Security information */}
-            <View className="mt-[23px] flex-row items-center justify-center gap-[7px]">
-              <LockKeyhole
-                size={15}
-                color={colors.muted}
-              />
-
-              <Text className="text-center text-[11px] text-[#706B80] dark:text-[#AAA3BB]">
-                Password reset links are sent securely by Supabase.
+            <View className="mt-5 flex-row items-center justify-center gap-1.5">
+              <LockKeyhole size={14} color={colors.muted} />
+              <Text
+                className="text-[11px]"
+                style={{ color: colors.muted }}
+              >
+                Password resets are handled securely by Supabase.
               </Text>
             </View>
           </Animated.View>
-
-          {/* Footer */}
-          <Text className="text-xs text-[#706B80] dark:text-[#AAA3BB]">
-            A little more connected, every day.
-          </Text>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

@@ -1,5 +1,5 @@
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, type ComponentRef } from "react";
 
 import {
   View,
@@ -53,7 +53,7 @@ function WheelColumn({
   disabled,
   onChange,
 }: WheelColumnProps) {
-  const wheelRef = useRef<ScrollView>(null);
+  const wheelRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const isInitialRender = useRef(true);
 
@@ -127,11 +127,6 @@ function WheelColumn({
           scrollEnabled={!disabled}
           onMomentumScrollEnd={updateFromScroll}
           onScrollEndDrag={updateFromScroll}
-          getItemLayout={(_, index) => ({
-            length: ROW_HEIGHT,
-            offset: ROW_HEIGHT * index,
-            index,
-          })}
           className="w-full rounded-2xl border"
           style={{
             height: WHEEL_HEIGHT,

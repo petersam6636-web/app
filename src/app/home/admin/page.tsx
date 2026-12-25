@@ -5,7 +5,7 @@ import {
   Text,
   ActivityIndicator,
 } from "react-native";
-import { Redirect } from "expo-router";
+import { Redirect, type Href } from "expo-router";
 
 import { supabase } from "@/lib/supabase";
 import { getAdminDestination } from "@/lib/role-routing";
@@ -159,7 +159,7 @@ async function loadAdminSnapshot(): Promise<AdminDashboardSnapshot> {
       alignment: decoded.alignment,
       bold: decoded.bold,
       italic: decoded.italic,
-      text_runs: decoded.runs,
+      text_runs: "runs" in decoded ? decoded.runs : undefined,
       attachments: parseAnnouncementAttachments(
         announcement.attachments
       ),
@@ -341,7 +341,7 @@ export default function AdminHome() {
   }, []);
 
   if (redirectTo) {
-    return <Redirect href={redirectTo} />;
+    return <Redirect href={redirectTo as Href} />;
   }
 
   if (loading) {

@@ -164,10 +164,10 @@ export default function HomePage() {
         setGroups(loadedGroups);
         setMembersError(loadedMembersError);
 
-        // Load saved theme
-        // React Native equivalent of the previous theme cookie.
-        // Replace with your existing theme storage if available.
-        setInitialTheme("light");
+        // Load saved theme from AsyncStorage
+        const { hydrateAppTheme } = await import("@/lib/theme");
+        const savedTheme = await hydrateAppTheme();
+        setInitialTheme(savedTheme);
 
       } catch (error) {
         console.error("Failed to load chat homepage:", error);
