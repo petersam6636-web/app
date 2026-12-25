@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -8,12 +8,18 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, type Href } from "expo-router";
 import * as Linking from "expo-linking";
-import { AlertCircle, ArrowLeft } from "lucide-react-native";
+import { AlertCircle, ArrowLeft, RotateCw } from "lucide-react-native";
 import { useColorScheme } from "nativewind";
 
 import { supabase } from "@/lib/supabase-client";
 import { getAdminDestination } from "@/lib/role-routing";
-import { completeAuthFromUrl, getFriendlyAuthError } from "@/lib/auth-utils";
+import {
+  AUTH_TIMEOUTS,
+  completeAuthFromUrl,
+  getFriendlyAuthError,
+  isAuthCallbackUrl,
+  withTimeout,
+} from "@/lib/auth-utils";
 
 export default function AuthCallback() {
   const router = useRouter();
@@ -21,42 +27,48 @@ export default function AuthCallback() {
   const isDark = colorScheme === "dark";
   const url = Linking.useURL();
 
-  const processedUrlsRef = useRef<Set<string>>(new Set());
   const resolvedRef = useRef(false);
-
+  const [attempt, setAttempt] = useState(0);
   const [statusMessage, setStatusMessage] = useState(
     "Completing sign-in..."
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const navigateSafe = useCallback(
+    (destination: string) => {
+      if (resolvedRef.current) return;
+      resolvedRef.current = true;
+      router.replace(destination as Href);
+    },
+    [router]
+  );
 
   useEffect(() => {
     let active = true;
 
     async function completeAuth() {
       if (resolvedRef.current) return;
+      setErrorMessage(null);
 
-      const candidateUrl = url ?? (await Linking.getInitialURL());
-
-      if (candidateUrl && processedUrlsRef.current.has(candidateUrl)) {
-        return;
-      }
+      const rawCandidateUrl = url ?? (await Linking.getInitialURL());
+      const candidateUrl = isAuthCallbackUrl(rawCandidateUrl)
+        ? rawCandidateUrl
+        : null;
 
       if (candidateUrl) {
-        processedUrlsRef.current.add(candidateUrl);
         try {
+          setStatusMessage("Verifying your Google account...");
           const outcome = await completeAuthFromUrl(candidateUrl);
           if (!active) return;
 
           if (outcome.kind === "recovery") {
-            resolvedRef.current = true;
-            router.replace("/forgetpassword" as Href);
+            navigateSafe("/forgetpassword");
             return;
           }
 
           if (outcome.kind === "authenticated") {
-            resolvedRef.current = true;
             setStatusMessage("Welcome to ServeNext!");
-            router.replace(outcome.destination as Href);
+            navigateSafe(outcome.destination);
             return;
           }
         } catch (error) {
@@ -68,26 +80,24 @@ export default function AuthCallback() {
 
       // Check whether the session was already established by openAuthSessionAsync
       try {
-        const { data, error } = await supabase.auth.getSession();
+        const { data, error } = await withTimeout(
+          supabase.auth.getSession(),
+          AUTH_TIMEOUTS.SESSION_CHECK_MS,
+          "Checking authentication session"
+        );
         if (!active) return;
         if (error) throw error;
 
         if (data.session?.user) {
-          resolvedRef.current = true;
-          router.replace(
-            (getAdminDestination(data.session.user) ?? "/home") as Href
+          navigateSafe(getAdminDestination(data.session.user) ?? "/home");
+          return;
+        }
+
+        if (candidateUrl) {
+          setErrorMessage(
+            "We couldn't verify this sign-in link. Please return to sign in and try again."
           );
-          return;
         }
-
-        // Wait briefly for a late-arriving deep link on cold start before showing an error
-        if (!candidateUrl) {
-          return;
-        }
-
-        setErrorMessage(
-          "We couldn't verify this sign-in link. Please return to sign in and try again."
-        );
       } catch (error) {
         if (!active) return;
         setErrorMessage(getFriendlyAuthError(error));
@@ -99,20 +109,20 @@ export default function AuthCallback() {
     return () => {
       active = false;
     };
-  }, [router, url]);
+  }, [attempt, navigateSafe, url]);
 
-  // Fallback timeout when opened without any callback URL or session
+  // Guaranteed non-infinite timeout if no callback URL or session arrives
   useEffect(() => {
+    if (errorMessage) return;
     const timer = setTimeout(() => {
-      if (!resolvedRef.current && !url) {
-        setErrorMessage((prev) =>
-          prev ??
-          "Sign-in timed out before returning to ServeNext. Please try again."
+      if (!resolvedRef.current) {
+        setErrorMessage(
+          "Sign-in timed out before completing. Check your connection and try again."
         );
       }
-    }, 6000);
+    }, AUTH_TIMEOUTS.TOKEN_EXCHANGE_MS + 2_000);
     return () => clearTimeout(timer);
-  }, [url]);
+  }, [attempt, errorMessage]);
 
   return (
     <SafeAreaView className="flex-1 items-center justify-center bg-[#F8F7FC] px-6 dark:bg-[#090714]">
@@ -128,19 +138,40 @@ export default function AuthCallback() {
             <Text className="mt-2 text-center text-sm leading-5 text-[#706B80] dark:text-[#AAA3BB]">
               {errorMessage}
             </Text>
-            <Pressable
-              onPress={() => router.replace("/" as Href)}
-              className="mt-6 min-h-12 w-full flex-row items-center justify-center gap-2 rounded-xl bg-[#7C3AED] px-5 dark:bg-[#A78BFA]"
-            >
-              <ArrowLeft size={16} color={isDark ? "#1B1530" : "#FFFFFF"} />
-              <Text className="text-sm font-bold text-white dark:text-[#1B1530]">
-                Back to sign in
-              </Text>
-            </Pressable>
+
+            <View className="mt-6 w-full gap-2.5">
+              <Pressable
+                onPress={() => {
+                  resolvedRef.current = false;
+                  setErrorMessage(null);
+                  setStatusMessage("Retrying sign-in...");
+                  setAttempt((n) => n + 1);
+                }}
+                className="min-h-12 w-full flex-row items-center justify-center gap-2 rounded-xl border border-[#E8E2F0] bg-[#F8F7FC] px-5 dark:border-[#302844] dark:bg-[#201A35]"
+              >
+                <RotateCw size={16} color={isDark ? "#A78BFA" : "#7C3AED"} />
+                <Text className="text-sm font-bold text-[#191329] dark:text-[#F5F3FF]">
+                  Retry verification
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => router.replace("/" as Href)}
+                className="min-h-12 w-full flex-row items-center justify-center gap-2 rounded-xl bg-[#7C3AED] px-5 dark:bg-[#A78BFA]"
+              >
+                <ArrowLeft size={16} color={isDark ? "#1B1530" : "#FFFFFF"} />
+                <Text className="text-sm font-bold text-white dark:text-[#1B1530]">
+                  Back to sign in
+                </Text>
+              </Pressable>
+            </View>
           </>
         ) : (
           <>
-            <ActivityIndicator size="large" color={isDark ? "#A78BFA" : "#7C3AED"} />
+            <ActivityIndicator
+              size="large"
+              color={isDark ? "#A78BFA" : "#7C3AED"}
+            />
             <Text className="mt-5 text-center text-base font-bold text-[#191329] dark:text-[#F5F3FF]">
               {statusMessage}
             </Text>

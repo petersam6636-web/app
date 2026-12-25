@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { Stack, useRouter, type Href } from "expo-router";
+import { useEffect, useRef } from "react";
+import { Stack, usePathname, useRouter, type Href } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as Linking from "expo-linking";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -8,12 +8,22 @@ import { useColorScheme } from "nativewind";
 
 import { supabase } from "@/lib/supabase-client";
 import { hydrateAppTheme } from "@/lib/theme";
-import { completeAuthFromUrl } from "@/lib/auth-utils";
+import {
+  completeAuthFromUrl,
+  isAuthCallbackUrl,
+  isInteractiveOAuthActive,
+} from "@/lib/auth-utils";
 import "../global.css";
 
 export default function RootLayout() {
   const router = useRouter();
+  const pathname = usePathname();
   const { colorScheme } = useColorScheme();
+  const pathnameRef = useRef(pathname);
+
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
 
   useEffect(() => {
     void hydrateAppTheme();
@@ -27,34 +37,53 @@ export default function RootLayout() {
     } = supabase.auth.onAuthStateChange((event) => {
       if (!active) return;
       if (event === "PASSWORD_RECOVERY") {
-        router.replace("/forgetpassword" as Href);
+        if (pathnameRef.current !== "/forgetpassword") {
+          router.replace("/forgetpassword" as Href);
+        }
       }
     });
 
-    const handleDeepLink = async (url: string | null) => {
-      if (!active || !url) return;
-      if (!url.includes("auth/callback") && !url.includes("forgetpassword")) {
+    const handleDeepLink = async (
+      url: string | null,
+      fromInitialUrl: boolean
+    ) => {
+      if (!active || !isAuthCallbackUrl(url)) return;
+      // Let the dedicated /auth/callback screen display its own error/retry UI.
+      if (pathnameRef.current === "/auth/callback") {
         return;
       }
+      // When index.tsx is actively running handleGoogleSignIn, let it own the
+      // exchange outcome and single navigation call. Cold-launch initial URLs
+      // (e.g., Android killed the app during Chrome Custom Tab sign-in) still run.
+      if (!fromInitialUrl && isInteractiveOAuthActive()) {
+        return;
+      }
+
       try {
-        const outcome = await completeAuthFromUrl(url);
+        const outcome = await completeAuthFromUrl(url!);
         if (!active) return;
-        if (outcome.kind === "recovery") {
+        if (
+          outcome.kind === "recovery" &&
+          pathnameRef.current !== "/forgetpassword"
+        ) {
           router.replace("/forgetpassword" as Href);
-        } else if (outcome.kind === "authenticated") {
+        } else if (
+          outcome.kind === "authenticated" &&
+          pathnameRef.current !== outcome.destination
+        ) {
           router.replace(outcome.destination as Href);
         }
-      } catch {
-        // Individual auth screens display actionable error states if needed
+      } catch (err) {
+        console.warn("Deep-link auth handling failed:", err);
       }
     };
 
     const linkSub = Linking.addEventListener("url", ({ url }) => {
-      void handleDeepLink(url);
+      void handleDeepLink(url, false);
     });
 
     void Linking.getInitialURL().then((initialUrl) => {
-      void handleDeepLink(initialUrl);
+      void handleDeepLink(initialUrl, true);
     });
 
     return () => {

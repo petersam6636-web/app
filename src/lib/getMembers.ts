@@ -1,9 +1,11 @@
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 import { parseGetMembersResult } from "@/lib/parseGetMembersResult";
+import { AUTH_TIMEOUTS, withTimeout } from "@/lib/auth-utils";
 import type { GetMembersResult } from "@/types";
 
 const GROUP_LOGO_BUCKET = "attachments";
 const SIGNED_URL_TTL_SECONDS = 60 * 60;
+const SIGNED_URL_TIMEOUT_MS = 6_000;
 
 function getRpcErrorMessage(error: {
   message: string;
@@ -21,13 +23,46 @@ function getRpcErrorMessage(error: {
     .join(" ");
 }
 
+async function resolveSignedImageUrl(
+  supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
+  path: string | null | undefined,
+  label: string
+): Promise<string | null> {
+  if (!path) return null;
+  if (/^https?:\/\//i.test(path)) return path;
+
+  try {
+    const { data: signedUrl, error: signedUrlError } = await withTimeout(
+      supabase.storage
+        .from(GROUP_LOGO_BUCKET)
+        .createSignedUrl(path, SIGNED_URL_TTL_SECONDS),
+      SIGNED_URL_TIMEOUT_MS,
+      `Signing ${label} image`
+    );
+
+    if (signedUrlError || !signedUrl?.signedUrl) {
+      console.warn(`Could not create signed URL for ${label}:`, signedUrlError);
+      return null;
+    }
+
+    return signedUrl.signedUrl;
+  } catch (err) {
+    console.warn(`Signed URL lookup skipped for ${label}:`, err);
+    return null;
+  }
+}
+
 export async function getMembers(userId: string): Promise<GetMembersResult> {
   if (!userId) throw new Error("User ID is required.");
 
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.rpc("getMembers", {
-    p_user_id: userId,
-  });
+  const { data, error } = await withTimeout(
+    supabase.rpc("getMembers", {
+      p_user_id: userId,
+    }),
+    AUTH_TIMEOUTS.DATA_LOAD_MS,
+    "Loading conversations"
+  );
 
   if (error) {
     console.error("Get members error:", error);
@@ -39,44 +74,32 @@ export async function getMembers(userId: string): Promise<GetMembersResult> {
   }
 
   const result = parseGetMembersResult(data);
-  const members = await Promise.all(
-    result.members.map(async (member) => {
-      const path = member.profile_image;
-      if (!path || /^https?:\/\//i.test(path)) return member;
-
-      const { data: signedUrl, error: signedUrlError } = await supabase.storage
-        .from(GROUP_LOGO_BUCKET)
-        .createSignedUrl(path, SIGNED_URL_TTL_SECONDS);
-
-      if (signedUrlError) {
-        console.error("Could not create a member profile image URL:", signedUrlError);
-        throw new Error(
-          `Could not load the profile image for "${member.full_name || member.email || "Member"}": ${signedUrlError.message}`
+  const [members, groups] = await Promise.all([
+    Promise.all(
+      result.members.map(async (member) => {
+        const imageUrl = await resolveSignedImageUrl(
+          supabase,
+          member.profile_image,
+          member.full_name || member.email || "Member"
         );
-      }
-
-      return { ...member, profile_image: signedUrl.signedUrl };
-    })
-  );
-  const groups = await Promise.all(
-    result.groups.map(async (group) => {
-      const path = group.group_logo;
-      if (!path || /^https?:\/\//i.test(path)) return group;
-
-      const { data: signedUrl, error: signedUrlError } = await supabase.storage
-        .from(GROUP_LOGO_BUCKET)
-        .createSignedUrl(path, SIGNED_URL_TTL_SECONDS);
-
-      if (signedUrlError) {
-        console.error("Could not create a group logo URL:", signedUrlError);
-        throw new Error(
-          `Could not load the logo for "${group.name}": ${signedUrlError.message}`
+        return imageUrl === member.profile_image
+          ? member
+          : { ...member, profile_image: imageUrl };
+      })
+    ),
+    Promise.all(
+      result.groups.map(async (group) => {
+        const logoUrl = await resolveSignedImageUrl(
+          supabase,
+          group.group_logo,
+          group.name || "Group"
         );
-      }
-
-      return { ...group, group_logo: signedUrl.signedUrl };
-    })
-  );
+        return logoUrl === group.group_logo
+          ? group
+          : { ...group, group_logo: logoUrl };
+      })
+    ),
+  ]);
 
   return { ...result, members, groups };
 }

@@ -27,20 +27,24 @@ import {
   Lock,
   Mail,
   ShieldCheck,
-  User,
 } from "lucide-react-native";
 import { useRouter, type Href } from "expo-router";
+import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 import { useColorScheme } from "nativewind";
 import Svg, { Path } from "react-native-svg";
 
-import { supabase } from "@/lib/supabase-client";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase-client";
 import { getAdminDestination } from "@/lib/role-routing";
 import {
+  AUTH_TIMEOUTS,
   completeAuthFromUrl,
   getAuthRedirectUrl,
   getFriendlyAuthError,
+  isAuthCallbackUrl,
   isValidEmail,
+  setInteractiveOAuthActive,
+  withTimeout,
 } from "@/lib/auth-utils";
 import Loading from "@/app/home/Loading";
 
@@ -97,9 +101,8 @@ export default function RegisterScreen() {
   const redirectStarted = useRef(false);
   const authRequestInFlight = useRef(false);
 
-  const [checkingSession, setCheckingSession] = useState(true);
+  const [checkingSession, setCheckingSession] = useState(isSupabaseConfigured);
   const [mode, setMode] = useState<AuthMode>("sign-in");
-  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -108,6 +111,7 @@ export default function RegisterScreen() {
 
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleStatus, setGoogleStatus] = useState("Connecting with Google...");
 
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
@@ -128,6 +132,9 @@ export default function RegisterScreen() {
     tabBg: isDark ? "#201A35" : "#F1EDFA",
     purple: isDark ? "#A78BFA" : "#7C3AED",
     onPurple: isDark ? "#1B1530" : "#FFFFFF",
+    primaryButton: "#7C3AED",
+    primaryButtonPressed: "#6D28D9",
+    onPrimaryButton: "#FFFFFF",
   };
 
   const redirectUser = useCallback(
@@ -161,8 +168,15 @@ export default function RegisterScreen() {
       }
     });
 
-    supabase.auth
-      .getSession()
+    if (!isSupabaseConfigured) {
+      return;
+    }
+
+    withTimeout(
+      supabase.auth.getSession(),
+      AUTH_TIMEOUTS.SESSION_CHECK_MS,
+      "Session verification"
+    )
       .then(({ data, error }) => {
         if (!active) return;
 
@@ -184,8 +198,14 @@ export default function RegisterScreen() {
         if (active) setCheckingSession(false);
       });
 
+    // Guarantee startup loading never hangs indefinitely
+    const safetyTimer = setTimeout(() => {
+      if (active) setCheckingSession(false);
+    }, AUTH_TIMEOUTS.SESSION_CHECK_MS + 1_000);
+
     return () => {
       active = false;
+      clearTimeout(safetyTimer);
       subscription.unsubscribe();
     };
   }, [redirectUser]);
@@ -203,16 +223,9 @@ export default function RegisterScreen() {
     Keyboard.dismiss();
 
     const trimmedEmail = email.trim().toLowerCase();
-    const trimmedName = fullName.trim();
 
     setMessage("");
     setIsError(false);
-
-    if (mode === "sign-up" && trimmedName.length < 2) {
-      setIsError(true);
-      setMessage("Please enter your full name (at least 2 characters).");
-      return;
-    }
 
     if (!trimmedEmail || !isValidEmail(trimmedEmail)) {
       setIsError(true);
@@ -232,15 +245,27 @@ export default function RegisterScreen() {
       return;
     }
 
+    if (!isSupabaseConfigured) {
+      setIsError(true);
+      setMessage(
+        "Supabase environment variables are missing. Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY in your .env file."
+      );
+      return;
+    }
+
     authRequestInFlight.current = true;
     setLoading(true);
 
     try {
       if (mode === "sign-in") {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: trimmedEmail,
-          password,
-        });
+        const { data, error } = await withTimeout(
+          supabase.auth.signInWithPassword({
+            email: trimmedEmail,
+            password,
+          }),
+          AUTH_TIMEOUTS.TOKEN_EXCHANGE_MS,
+          "Signing in"
+        );
 
         if (error) throw error;
         if (!data.user) {
@@ -251,16 +276,17 @@ export default function RegisterScreen() {
         return;
       }
 
-      const { data, error } = await supabase.auth.signUp({
-        email: trimmedEmail,
-        password,
-        options: {
-          emailRedirectTo: redirectTo,
-          data: {
-            full_name: trimmedName,
+      const { data, error } = await withTimeout(
+        supabase.auth.signUp({
+          email: trimmedEmail,
+          password,
+          options: {
+            emailRedirectTo: redirectTo,
           },
-        },
-      });
+        }),
+        AUTH_TIMEOUTS.TOKEN_EXCHANGE_MS,
+        "Creating account"
+      );
 
       if (error) throw error;
 
@@ -282,53 +308,147 @@ export default function RegisterScreen() {
     }
   }
 
-  // Native mobile Google OAuth returning straight to servenext://auth/callback
+  // Native mobile Google OAuth returning straight to ServeNext with race + timeout protection
   async function handleGoogleSignIn() {
     if (loading || authRequestInFlight.current) return;
     Keyboard.dismiss();
 
+    if (!isSupabaseConfigured) {
+      setIsError(true);
+      setMessage(
+        "Supabase environment variables are missing. Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY in your .env file."
+      );
+      return;
+    }
+
     authRequestInFlight.current = true;
+    setInteractiveOAuthActive(true);
     setLoading(true);
     setGoogleLoading(true);
+    setGoogleStatus("Opening Google...");
     setMessage("");
     setIsError(false);
 
+    const linkHolder: { sub: { remove: () => void } | null } = { sub: null };
+
     try {
-      const { data, error } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo,
-          skipBrowserRedirect: true,
-          queryParams: {
-            access_type: "offline",
-            prompt: "select_account",
+      const { data, error } = await withTimeout(
+        supabase.auth.signInWithOAuth({
+          provider: "google",
+          options: {
+            redirectTo,
+            skipBrowserRedirect: true,
+            queryParams: {
+              prompt: "select_account",
+            },
           },
-        },
-      });
+        }),
+        AUTH_TIMEOUTS.OAUTH_INIT_MS,
+        "Starting Google sign-in"
+      );
 
       if (error) throw error;
       if (!data.url) {
         throw new Error("Google sign-in could not be started. Please try again.");
       }
 
-      const result = await WebBrowser.openAuthSessionAsync(
-        data.url,
-        redirectTo,
-        { preferEphemeralSession: false }
-      );
+      // Race WebBrowser.openAuthSessionAsync against Linking URL event AND a hard timeout.
+      // On Android Chrome Custom Tabs, the deep link frequently fires before (or without)
+      // openAuthSessionAsync resolving, which previously caused multi-minute hangs.
+      const callbackUrlPromise = new Promise<
+        { kind: "url"; url: string } | { kind: "cancel" }
+      >((resolve, reject) => {
+        let settled = false;
+        let cancelGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
-      if (result.type === "cancel" || result.type === "dismiss") {
-        // User backed out of Google account selection — no alarming error needed
+        const clearTimers = () => {
+          clearTimeout(browserTimer);
+          if (cancelGraceTimer) {
+            clearTimeout(cancelGraceTimer);
+            cancelGraceTimer = null;
+          }
+        };
+
+        const browserTimer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          clearTimers();
+          reject(
+            new Error(
+              "Google sign-in timed out before returning to ServeNext."
+            )
+          );
+        }, AUTH_TIMEOUTS.BROWSER_SESSION_MS);
+
+        const settle = (value: { kind: "url"; url: string } | { kind: "cancel" }) => {
+          if (settled) return;
+          settled = true;
+          clearTimers();
+          resolve(value);
+        };
+
+        linkHolder.sub = Linking.addEventListener("url", ({ url }) => {
+          if (isAuthCallbackUrl(url)) {
+            try {
+              WebBrowser.dismissAuthSession();
+            } catch {
+              // Ignore on platforms where dismissAuthSession is a no-op/unsupported
+            }
+            settle({ kind: "url", url });
+          }
+        });
+
+        WebBrowser.openAuthSessionAsync(data.url, redirectTo, {
+          preferEphemeralSession: false,
+          showInRecents: true,
+        })
+          .then((browserResult) => {
+            if (settled) return;
+            if (browserResult.type === "success" && browserResult.url) {
+              settle({ kind: "url", url: browserResult.url });
+              return;
+            }
+            if (
+              browserResult.type === "cancel" ||
+              browserResult.type === "dismiss"
+            ) {
+              // Give a tiny window for a simultaneous Linking deep-link event on Android
+              cancelGraceTimer = setTimeout(
+                () => settle({ kind: "cancel" }),
+                400
+              );
+              return;
+            }
+            settle({ kind: "cancel" });
+          })
+          .catch((browserError) => {
+            if (settled) return;
+            settled = true;
+            clearTimers();
+            reject(browserError);
+          });
+      });
+
+      const browserOutcome = await callbackUrlPromise;
+
+      if (browserOutcome.kind === "cancel") {
+        // Double-check whether a session arrived right as the sheet closed
+        const check = await withTimeout(
+          supabase.auth.getSession(),
+          AUTH_TIMEOUTS.SESSION_CHECK_MS,
+          "Checking session"
+        ).catch(() => null);
+        if (check?.data.session?.user) {
+          redirectUser(getAdminDestination(check.data.session.user) ?? "/home");
+        }
         return;
       }
 
-      if (result.type !== "success" || !result.url) {
-        throw new Error("Google authentication did not finish. Please try again.");
-      }
-
-      const outcome = await completeAuthFromUrl(result.url);
+      setGoogleStatus("Finishing sign-in...");
+      const outcome = await completeAuthFromUrl(browserOutcome.url);
 
       if (outcome.kind === "authenticated") {
+        setGoogleStatus("Opening ServeNext...");
         redirectUser(outcome.destination);
         return;
       }
@@ -338,23 +458,29 @@ export default function RegisterScreen() {
         return;
       }
 
-      // Check session fallback in case deep link completed authentication already
-      const { data: sessionData } = await supabase.auth.getSession();
+      const { data: sessionData } = await withTimeout(
+        supabase.auth.getSession(),
+        AUTH_TIMEOUTS.SESSION_CHECK_MS,
+        "Checking session"
+      );
       if (sessionData.session?.user) {
         redirectUser(getAdminDestination(sessionData.session.user) ?? "/home");
         return;
       }
 
       throw new Error(
-        "Could not complete Google sign-in. Please verify your redirect URL configuration."
+        `Could not complete Google sign-in. Make sure "${redirectTo}" is allowed in Supabase Redirect URLs.`
       );
     } catch (error) {
       setIsError(true);
       setMessage(getFriendlyAuthError(error));
     } finally {
+      linkHolder.sub?.remove();
+      setInteractiveOAuthActive(false);
       authRequestInFlight.current = false;
       setLoading(false);
       setGoogleLoading(false);
+      setGoogleStatus("Connecting with Google...");
     }
   }
 
@@ -466,8 +592,11 @@ export default function RegisterScreen() {
 
             {/* Mode Switcher */}
             <View
-              className="mb-5 flex-row gap-1 rounded-[14px] p-1"
-              style={{ backgroundColor: colors.tabBg }}
+              className="mb-5 flex-row gap-1 rounded-[14px] border p-1"
+              style={{
+                backgroundColor: colors.tabBg,
+                borderColor: colors.border,
+              }}
             >
               {(["sign-in", "sign-up"] as AuthMode[]).map((item) => {
                 const active = mode === item;
@@ -476,18 +605,24 @@ export default function RegisterScreen() {
                     key={item}
                     onPress={() => switchMode(item)}
                     className="min-h-11 flex-1 items-center justify-center rounded-[11px]"
-                    style={{
-                      backgroundColor: active ? colors.card : "transparent",
-                      shadowColor: "#000000",
-                      shadowOpacity: active ? (isDark ? 0.25 : 0.06) : 0,
-                      shadowRadius: 4,
-                      shadowOffset: { width: 0, height: 1 },
-                      elevation: active ? 2 : 0,
-                    }}
+                    style={({ pressed }) => ({
+                      backgroundColor: active
+                        ? pressed
+                          ? colors.primaryButtonPressed
+                          : colors.primaryButton
+                        : "transparent",
+                      shadowColor: "#7C3AED",
+                      shadowOpacity: active ? 0.3 : 0,
+                      shadowRadius: 8,
+                      shadowOffset: { width: 0, height: 3 },
+                      elevation: active ? 4 : 0,
+                    })}
                   >
                     <Text
-                      className="text-[13px] font-bold"
-                      style={{ color: active ? colors.text : colors.muted }}
+                      className="text-[13px] font-extrabold"
+                      style={{
+                        color: active ? colors.onPrimaryButton : colors.muted,
+                      }}
                     >
                       {item === "sign-in" ? "Sign in" : "Create account"}
                     </Text>
@@ -519,9 +654,7 @@ export default function RegisterScreen() {
                 className="text-sm font-bold"
                 style={{ color: colors.text }}
               >
-                {googleLoading
-                  ? "Connecting with Google..."
-                  : "Continue with Google"}
+                {googleLoading ? googleStatus : "Continue with Google"}
               </Text>
             </Pressable>
 
@@ -545,43 +678,6 @@ export default function RegisterScreen() {
 
             {/* Form Fields */}
             <View className="gap-3.5">
-              {mode === "sign-up" && (
-                <Animated.View
-                  entering={FadeInDown.duration(220)}
-                  exiting={FadeOut.duration(150)}
-                  className="gap-1.5"
-                >
-                  <Text
-                    className="text-xs font-bold"
-                    style={{ color: colors.text }}
-                  >
-                    Full name
-                  </Text>
-                  <View
-                    className="min-h-[48px] flex-row items-center rounded-2xl border px-3.5"
-                    style={{
-                      backgroundColor: colors.surface,
-                      borderColor: colors.border,
-                    }}
-                  >
-                    <User size={18} color={colors.muted} />
-                    <TextInput
-                      value={fullName}
-                      onChangeText={setFullName}
-                      placeholder="Alex Mensah"
-                      placeholderTextColor="#9CA3AF"
-                      autoCapitalize="words"
-                      autoComplete="name"
-                      textContentType="name"
-                      returnKeyType="next"
-                      editable={!loading}
-                      className="min-h-[48px] flex-1 pl-3 text-sm"
-                      style={{ color: colors.text }}
-                    />
-                  </View>
-                </Animated.View>
-              )}
-
               {/* Email */}
               <View className="gap-1.5">
                 <Text
@@ -814,17 +910,27 @@ export default function RegisterScreen() {
                 accessibilityRole="button"
                 className="mt-1 min-h-[52px] flex-row items-center justify-center gap-2 rounded-2xl"
                 style={({ pressed }) => ({
-                  backgroundColor: colors.purple,
-                  opacity: loading ? 0.78 : pressed ? 0.88 : 1,
+                  backgroundColor: pressed
+                    ? colors.primaryButtonPressed
+                    : colors.primaryButton,
+                  opacity: loading ? 0.8 : 1,
+                  shadowColor: "#7C3AED",
+                  shadowOpacity: 0.35,
+                  shadowRadius: 10,
+                  shadowOffset: { width: 0, height: 4 },
+                  elevation: 5,
                   transform: [{ scale: pressed && !loading ? 0.99 : 1 }],
                 })}
               >
                 {loading && !googleLoading ? (
                   <>
-                    <ActivityIndicator size="small" color={colors.onPurple} />
+                    <ActivityIndicator
+                      size="small"
+                      color={colors.onPrimaryButton}
+                    />
                     <Text
                       className="text-sm font-extrabold"
-                      style={{ color: colors.onPurple }}
+                      style={{ color: colors.onPrimaryButton }}
                     >
                       {mode === "sign-in"
                         ? "Signing in..."
@@ -835,11 +941,11 @@ export default function RegisterScreen() {
                   <>
                     <Text
                       className="text-sm font-extrabold"
-                      style={{ color: colors.onPurple }}
+                      style={{ color: colors.onPrimaryButton }}
                     >
                       {mode === "sign-in" ? "Sign in" : "Create account"}
                     </Text>
-                    <ArrowRight size={18} color={colors.onPurple} />
+                    <ArrowRight size={18} color={colors.onPrimaryButton} />
                   </>
                 )}
               </Pressable>

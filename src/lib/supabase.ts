@@ -3,21 +3,37 @@ import { AppState, Platform, type AppStateStatus } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createClient } from "@supabase/supabase-js";
 
-const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
-const supabaseKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+const rawSupabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL?.trim();
+const rawSupabaseKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
 
-if (!supabaseUrl || !supabaseKey) {
-  throw new Error(
-    "Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+const hasValidUrl = Boolean(
+  rawSupabaseUrl && /^https?:\/\//i.test(rawSupabaseUrl)
+);
+
+export const isSupabaseConfigured = Boolean(hasValidUrl && rawSupabaseKey);
+
+if (!isSupabaseConfigured) {
+  console.warn(
+    "Missing or invalid EXPO_PUBLIC_SUPABASE_URL / EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY. Configure them in .env to enable live Supabase auth and data."
   );
 }
 
+const supabaseUrl = hasValidUrl
+  ? rawSupabaseUrl!
+  : "https://placeholder.supabase.co";
+const supabaseKey = rawSupabaseKey || "placeholder-publishable-key";
+
+const safeStorage =
+  Platform.OS === "web" && typeof window === "undefined"
+    ? undefined
+    : AsyncStorage;
+
 export const supabase = createClient(supabaseUrl, supabaseKey, {
   auth: {
-    storage: AsyncStorage,
+    storage: safeStorage,
     flowType: "pkce",
-    persistSession: true,
-    autoRefreshToken: true,
+    persistSession: Boolean(safeStorage),
+    autoRefreshToken: Boolean(safeStorage),
     detectSessionInUrl: false,
   },
 });

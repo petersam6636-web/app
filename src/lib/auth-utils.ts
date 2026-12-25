@@ -1,15 +1,70 @@
+import { Platform } from "react-native";
+import Constants, { ExecutionEnvironment } from "expo-constants";
 import * as Linking from "expo-linking";
-import type { User } from "@supabase/supabase-js";
+import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase-client";
 import { getAdminDestination } from "@/lib/role-routing";
 
 export const APP_SCHEME = "servenext";
 
+export const AUTH_TIMEOUTS = {
+  OAUTH_INIT_MS: 15_000,
+  BROWSER_SESSION_MS: 120_000,
+  TOKEN_EXCHANGE_MS: 20_000,
+  SESSION_CHECK_MS: 10_000,
+  DATA_LOAD_MS: 12_000,
+} as const;
+
+export function withTimeout<T>(
+  promise: PromiseLike<T>,
+  timeoutMs: number,
+  label: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
+
+    Promise.resolve(promise).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+/**
+ * Resolves the right OAuth redirect URI for the current runtime:
+ * - Standalone / Dev Client (Android & iOS): servenext://auth/callback
+ * - Expo Go: exp://<host>/--/auth/callback (so Google actually returns to Expo Go!)
+ * - Web preview: <origin>/auth/callback
+ */
 export function getAuthRedirectUrl(): string {
+  if (Platform.OS === "web") {
+    return Linking.createURL("auth/callback");
+  }
+  const isExpoGo =
+    Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+  if (isExpoGo) {
+    return Linking.createURL("auth/callback");
+  }
   return Linking.createURL("auth/callback", { scheme: APP_SCHEME });
 }
 
 export function getResetRedirectUrl(): string {
+  if (Platform.OS === "web") {
+    return Linking.createURL("forgetpassword");
+  }
+  const isExpoGo =
+    Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+  if (isExpoGo) {
+    return Linking.createURL("forgetpassword");
+  }
   return Linking.createURL("forgetpassword", { scheme: APP_SCHEME });
 }
 
@@ -66,9 +121,42 @@ export function parseAuthCallbackUrl(rawUrl: string): ParsedAuthCallback {
 }
 
 export type AuthCallbackOutcome =
-  | { kind: "recovery"; user: User | null }
-  | { kind: "authenticated"; user: User; destination: string }
+  | { kind: "recovery"; user: User | null; session: Session | null }
+  | { kind: "authenticated"; user: User; session: Session | null; destination: string }
   | { kind: "none" };
+
+// Single-flight deduplication so _layout.tsx, index.tsx, and auth/callback.tsx
+// NEVER call exchangeCodeForSession() twice for the same single-use PKCE code!
+const inFlightByKey = new Map<string, Promise<AuthCallbackOutcome>>();
+const completedOutcomes = new Map<string, AuthCallbackOutcome>();
+const MAX_CACHED_OUTCOMES = 12;
+
+function cacheOutcome(key: string, outcome: AuthCallbackOutcome) {
+  if (completedOutcomes.size >= MAX_CACHED_OUTCOMES) {
+    const oldestKey = completedOutcomes.keys().next().value;
+    if (oldestKey) completedOutcomes.delete(oldestKey);
+  }
+  completedOutcomes.set(key, outcome);
+}
+
+let interactiveOAuthActive = false;
+
+export function setInteractiveOAuthActive(active: boolean) {
+  interactiveOAuthActive = active;
+}
+
+export function isInteractiveOAuthActive(): boolean {
+  return interactiveOAuthActive;
+}
+
+export function isAuthCallbackUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return (
+    url.includes("auth/callback") ||
+    url.includes("forgetpassword") ||
+    /[?&#](code|access_token|error)=/.test(url)
+  );
+}
 
 export async function completeAuthFromUrl(
   rawUrl: string
@@ -81,48 +169,118 @@ export async function completeAuthFromUrl(
     );
   }
 
-  if (params.code) {
-    const { data, error } = await supabase.auth.exchangeCodeForSession(
-      params.code
-    );
-    if (error) throw error;
-    if (!data.user) {
-      throw new Error("Signed in, but your account profile could not be loaded.");
-    }
+  const dedupeKey = params.code
+    ? `code:${params.code}`
+    : params.accessToken
+      ? `token:${params.accessToken.slice(0, 24)}`
+      : null;
 
-    if (params.type === "recovery") {
-      return { kind: "recovery", user: data.user };
-    }
-
-    return {
-      kind: "authenticated",
-      user: data.user,
-      destination: getAdminDestination(data.user) ?? "/home",
-    };
+  if (!dedupeKey) {
+    return { kind: "none" };
   }
 
-  if (params.accessToken && params.refreshToken) {
-    const { data, error } = await supabase.auth.setSession({
-      access_token: params.accessToken,
-      refresh_token: params.refreshToken,
-    });
-    if (error) throw error;
-    if (!data.user) {
-      throw new Error("Could not restore your account session.");
-    }
-
-    if (params.type === "recovery") {
-      return { kind: "recovery", user: data.user };
-    }
-
-    return {
-      kind: "authenticated",
-      user: data.user,
-      destination: getAdminDestination(data.user) ?? "/home",
-    };
+  // Return cached success if another listener already completed this exact code/token
+  const cached = completedOutcomes.get(dedupeKey);
+  if (cached) {
+    return cached;
   }
 
-  return { kind: "none" };
+  // Join the in-flight promise instead of firing a duplicate Supabase auth lock request
+  const existing = inFlightByKey.get(dedupeKey);
+  if (existing) {
+    return existing;
+  }
+
+  const task = (async (): Promise<AuthCallbackOutcome> => {
+    try {
+      if (params.code) {
+        const { data, error } = await withTimeout(
+          supabase.auth.exchangeCodeForSession(params.code),
+          AUTH_TIMEOUTS.TOKEN_EXCHANGE_MS,
+          "Exchanging Google authorization code"
+        );
+        if (error) {
+          // Handle rare case where session was already created by a parallel flow
+          const fallback = await withTimeout(
+            supabase.auth.getSession(),
+            AUTH_TIMEOUTS.SESSION_CHECK_MS,
+            "Verifying session"
+          ).catch(() => null);
+          if (fallback?.data.session?.user) {
+            const recovered: AuthCallbackOutcome =
+              params.type === "recovery"
+                ? {
+                    kind: "recovery",
+                    user: fallback.data.session.user,
+                    session: fallback.data.session,
+                  }
+                : {
+                    kind: "authenticated",
+                    user: fallback.data.session.user,
+                    session: fallback.data.session,
+                    destination:
+                      getAdminDestination(fallback.data.session.user) ?? "/home",
+                  };
+            cacheOutcome(dedupeKey, recovered);
+            return recovered;
+          }
+          throw error;
+        }
+
+        if (!data.user) {
+          throw new Error(
+            "Signed in, but your account profile could not be loaded."
+          );
+        }
+
+        const outcome: AuthCallbackOutcome =
+          params.type === "recovery"
+            ? { kind: "recovery", user: data.user, session: data.session }
+            : {
+                kind: "authenticated",
+                user: data.user,
+                session: data.session,
+                destination: getAdminDestination(data.user) ?? "/home",
+              };
+        cacheOutcome(dedupeKey, outcome);
+        return outcome;
+      }
+
+      if (params.accessToken && params.refreshToken) {
+        const { data, error } = await withTimeout(
+          supabase.auth.setSession({
+            access_token: params.accessToken,
+            refresh_token: params.refreshToken,
+          }),
+          AUTH_TIMEOUTS.TOKEN_EXCHANGE_MS,
+          "Establishing Supabase session"
+        );
+        if (error) throw error;
+        if (!data.user) {
+          throw new Error("Could not restore your account session.");
+        }
+
+        const outcome: AuthCallbackOutcome =
+          params.type === "recovery"
+            ? { kind: "recovery", user: data.user, session: data.session }
+            : {
+                kind: "authenticated",
+                user: data.user,
+                session: data.session,
+                destination: getAdminDestination(data.user) ?? "/home",
+              };
+        cacheOutcome(dedupeKey, outcome);
+        return outcome;
+      }
+
+      return { kind: "none" };
+    } finally {
+      inFlightByKey.delete(dedupeKey);
+    }
+  })();
+
+  inFlightByKey.set(dedupeKey, task);
+  return task;
 }
 
 export function isValidEmail(email: string): boolean {
@@ -139,6 +297,9 @@ export function getFriendlyAuthError(error: unknown): string {
 
   const lower = raw.toLowerCase();
 
+  if (lower.includes("timed out")) {
+    return `${raw} Check your connection and tap Retry.`;
+  }
   if (lower.includes("invalid login credentials")) {
     return "Incorrect email or password. Please try again.";
   }
@@ -155,7 +316,13 @@ export function getFriendlyAuthError(error: unknown): string {
     return "Too many attempts. Please wait a moment and try again.";
   }
   if (lower.includes("pkce") || lower.includes("code verifier")) {
-    return "This sign-in link expired or was opened on another device. Please try again.";
+    return "This sign-in link expired or started on another device. Please tap Continue with Google again.";
+  }
+  if (lower.includes("redirect") && lower.includes("allow")) {
+    return "This app redirect URL is not allowed in Supabase Authentication settings yet.";
+  }
+  if (lower.includes("access_denied") || lower.includes("cancelled")) {
+    return "Google sign-in was cancelled. You can try again anytime.";
   }
 
   return raw;
